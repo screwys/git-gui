@@ -23,6 +23,8 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
 - Session workspaces (`git-gui workspace`, also Claude Code's WorktreeCreate and WorktreeRemove
   hooks) get copy-on-write copies of the build directory and the devel profile, so builds and
   Store versions in one never touch another's.
+- Once a day git-gui-daemon prunes the build directories of the checkout, its session workspaces
+  and its publish workspace: crates no build has used for three days go, the rest stays.
 - A contributor's PR lands the same way: `git-gui publish --pr NUMBER` commits your rework onto
   their branch, fork included, so their PR is the one that merges.
 - Your open PRs, and the PRs of others you published onto, are watched: a PR that falls behind its base while auto-merge waits gets updated,

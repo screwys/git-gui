@@ -86,6 +86,7 @@ type daemon struct {
 	syncError map[string]string
 	updates   map[string]*branchUpdate // by PR key; only watchPRs uses it
 	wake      chan struct{}
+	pruned    time.Time // when the checkouts' build directories were last pruned
 }
 
 func (d *daemon) pass(ctx context.Context) error {
@@ -96,6 +97,19 @@ func (d *daemon) pass(ctx context.Context) error {
 		for _, name := range publish.Workspaces(checkout) {
 			publish.Snapshot(publish.WorkspacePath(checkout, name))
 		}
+	}
+	// Once a day the build directories lose what no build has used for days.
+	if time.Since(d.pruned) > 24*time.Hour {
+		d.pruned = time.Now()
+		var checkouts []string
+		for _, checkout := range d.checkouts {
+			checkouts = append(checkouts, checkout)
+		}
+		go func() {
+			for _, checkout := range checkouts {
+				publish.PruneBuilds(checkout)
+			}
+		}()
 	}
 	watchErr := errors.Join(d.watchPRs(ctx), d.watchPushes(ctx))
 	d.runSchedules(ctx)
