@@ -451,10 +451,15 @@ func Publish(dir string, o Options) (Result, error) {
 
 	old := ""
 	if head != "" {
-		if !exists(root, head+" & ::"+change) {
+		// Commits only GitHub has are someone else's, unless jj here rewrote or abandoned them, as
+		// sync does to a branch built on one that merged.
+		if exists(root, fmt.Sprintf("(::%s ~ ::%s) & ::visible_heads()", head, change)) {
 			return result, fmt.Errorf("%s has commits this branch lacks; merge them and publish again", branch)
 		}
-		old, _ = commitID(root, head)
+		// A branch rewritten here is checked whole, as a new one is.
+		if exists(root, head+" & ::"+change) {
+			old, _ = commitID(root, head)
+		}
 	}
 	if err := runChecks(work, "origin/"+o.Base, branch, old, o); err != nil {
 		return result, err
