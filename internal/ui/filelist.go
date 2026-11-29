@@ -188,8 +188,13 @@ func (f *FileList) row(file git.File) gtk.Widgetter {
 	letter := gtk.NewLabel(file.Status)
 	letter.AddCSSClass("status-letter")
 	letter.AddCSSClass(statusClass(file.Status))
-	name := gtk.NewLabel(filepath.Base(file.Path))
+	base := filepath.Base(file.Path)
+	name := gtk.NewLabel(base)
 	name.SetXAlign(0)
+	// A long name is shortened instead of widening the pane and the window; up to 20
+	// characters of it stay before the folder gives way.
+	name.SetEllipsize(2) // middle, keeping the extension
+	name.SetWidthChars(min(len([]rune(base)), 20))
 	dir := filepath.Dir(file.Path)
 	if dir == "." {
 		dir = ""
