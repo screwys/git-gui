@@ -48,7 +48,7 @@ type pendingPublish struct {
 	Args       []string          `json:"args"`
 	RetryArgs  []string          `json:"retry_args"` // without the title and paths: the commit exists
 	Env        map[string]string `json:"env"`
-	Paths      []string          `json:"paths"` // null means every uncommitted change
+	Paths      []string          `json:"paths"`
 	HeadBefore string            `json:"head_before"`
 	JobID      string            `json:"job_id,omitempty"`
 }
@@ -897,11 +897,14 @@ func (t *PublishTab) publish() {
 	if f.Title != "" && (len(t.working) > 0 || prTitle == "") {
 		args = append(args, f.Title)
 	}
-	var selected []string
-	if partial {
-		args = append(args, checked...)
-		selected = checked
+	// Nothing checked publishes every file shown.
+	selected := checked
+	if len(selected) == 0 {
+		for _, file := range t.working {
+			selected = append(selected, file.Path)
+		}
 	}
+	args = append(args, selected...)
 
 	shownTitle, commit := f.Title, "Retry existing commits"
 	if prTitle != "" {

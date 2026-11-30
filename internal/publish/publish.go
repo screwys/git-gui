@@ -25,7 +25,7 @@ import (
 type Options struct {
 	Base, Branch, Title string
 	PR                  int      // publish onto this open PR's branch, a contributor's fork included
-	Paths               []string // with Title and no paths: every uncommitted change
+	Paths               []string // the uncommitted edits to commit; nothing else here is published
 	Body                string
 	BodySet             bool
 	Run                 string // a command whose changes in the publish workspace are published
@@ -225,11 +225,6 @@ func Publish(dir string, o Options) (Result, error) {
 	}
 	trunk := trunkOf(o.Base)
 
-	if o.Title != "" && o.Paths == nil {
-		if o.Paths, err = files(root, "@"); err != nil {
-			return Result{}, err
-		}
-	}
 	branch, err := ResolveBranch(root, o)
 	if err != nil {
 		return Result{}, err
@@ -247,7 +242,7 @@ func Publish(dir string, o Options) (Result, error) {
 	// as an old local branch, is replaced.
 	local := exists(root, bookmark(branch)) && (hasRef(root, publishedRefs+branch) || head != "")
 	// The checkout holds someone else's PR as it should merge: its files go out as they are here.
-	if o.PR != 0 && head != "" && len(o.Paths) > 0 {
+	if o.PR != 0 && head != "" && o.Title != "" {
 		theirs, err := files(root, fmt.Sprintf("::%s ~ ::%s", head, trunk))
 		if err != nil {
 			return Result{}, err

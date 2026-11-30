@@ -21,10 +21,10 @@ import (
 const publishUsage = `Usage: git-gui publish [OPTIONS] [TITLE [PATH...]]
 
 Publishes work in this jj checkout as a pull request without switching it. The edits of PATHs move
-into a new commit with TITLE on the topic branch; with TITLE and no PATH, every uncommitted change
-does. The branch stays a parent of the working copy until it merges, so the files here stay as they
-are. The first TITLE names the PR, later ones only their commits. Without TITLE and PATH the
-branch's existing commits are published. Later paths for an open PR go out as their new edits.
+into a new commit with TITLE on the topic branch; edits not named stay out. The branch stays a
+parent of the working copy until it merges, so the files here stay as they are. The first TITLE
+names the PR, later ones only their commits. Without PATH the branch's existing commits are
+published. Later paths for an open PR go out as their new edits.
 
 --pr publishes onto an open PR someone else opened, a fork's included when it allows edits by
 maintainers. The checkout must already hold that PR's changes ("gh pr diff NUMBER | git apply"):
