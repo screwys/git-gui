@@ -101,6 +101,7 @@ func showSettings(parent gtk.Widgetter, activeRepo string, onClose func()) {
 	publishing.SetDescription("Run in the publish worktree: generate before committing, check before pushing with the base branch as its argument.")
 	text(publishing, "Generate Command", &appConfig.PublishGenerate, defaults.PublishGenerate, nil)
 	text(publishing, "Check Command", &appConfig.PublishCheck, defaults.PublishCheck, nil)
+	text(publishing, "Full Check Command", &appConfig.PublishFullCheck, defaults.PublishFullCheck, nil)
 	page.Add(publishing)
 
 	options := adw.NewPreferencesGroup()

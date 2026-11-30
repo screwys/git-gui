@@ -49,7 +49,7 @@ Options:
   --body TEXT       PR body; needs GIT_GUI_ALLOW_PR_BODY=1, only for text the user gave
   --body-file PATH  PR body read from PATH; the same rule applies
   --run COMMAND     Run COMMAND in the publish workspace and publish what it changes
-  --full            Run the pre-push hook (the full gate) instead of the check command
+  --full            Run the full check command instead of the check command
   --instant         No generation and no checks
   --no-auto-merge   Leave auto-merge off
   --merge-commit    Merge with a merge commit instead of squashing
@@ -59,7 +59,7 @@ Options:
 // Publish is "git-gui publish": one publish of the checkout in the current directory.
 func Publish(args []string) int {
 	cfg := config.Load()
-	o := publish.Options{Base: git.DefaultBranch("."), AutoMerge: true, Generate: cfg.PublishGenerate, Check: cfg.PublishCheck}
+	o := publish.Options{Base: git.DefaultBranch("."), AutoMerge: true, Generate: cfg.PublishGenerate, Check: cfg.PublishCheck, FullCheck: cfg.PublishFullCheck}
 	printBranch := false
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		flag := args[0]

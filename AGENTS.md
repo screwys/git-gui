@@ -107,8 +107,6 @@ while testing against real repositories.
   title and body are never edited: the first title is the squash subject passed to
   `gh pr merge --auto`.
 - **Release after PR merges** is a daemon schedule followed through `ScheduleFollower`.
-- `--full` runs the pre-push hook before the push instead of through it, like the check command,
-  so a queued publish runs the same gate.
 - PR titles and bodies a failed publish saved in branch config (`rufin-pr-title`, `rufin-pr-body`)
   are read back as drafts.
 

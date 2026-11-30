@@ -153,7 +153,7 @@ func NewPublishTab(repo string) *PublishTab {
 	t.autoMerge = gtk.NewCheckButtonWithLabel("Squash auto-merge")
 	t.autoMerge.SetActive(appConfig.DefaultAutoMerge)
 	t.full = gtk.NewCheckButtonWithLabel("Full checks (--full)")
-	t.full.SetTooltipText("Run the whole pre-push gate instead of the focused checks")
+	t.full.SetTooltipText("Run the full check command instead of the focused checks")
 	options.Append(t.autoMerge)
 	t.instant = gtk.NewCheckButtonWithLabel("No checks (--instant)")
 	t.instant.SetTooltipText("Commit and publish without formatting, generation or local checks")

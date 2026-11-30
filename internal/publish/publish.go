@@ -20,8 +20,8 @@ import (
 	"github.com/screwys/git-gui/internal/git"
 )
 
-// Options is one publish. Generate and Check are shell commands run in the publish workspace;
-// Check gets the base ref as its last argument.
+// Options is one publish. Generate, Check and FullCheck are shell commands run in the publish
+// workspace; Check gets the base ref as its last argument.
 type Options struct {
 	Base, Branch, Title string
 	PR                  int      // publish onto this open PR's branch, a contributor's fork included
@@ -30,6 +30,7 @@ type Options struct {
 	BodySet             bool
 	Run                 string // a command whose changes in the publish workspace are published
 	Generate, Check     string
+	FullCheck           string // run instead of Check with Full
 	Full, Instant       bool
 	AutoMerge           bool
 	MergeCommit         bool
@@ -438,25 +439,18 @@ func Publish(dir string, o Options) (Result, error) {
 		if heads, _ := commitID(root, fmt.Sprintf("heads(::%s & bookmarks() ~ %s)", change, change)); !strings.Contains(heads, "\n") && heads != "" {
 			checkBase = heads
 		}
-		if err := runChecks(work, checkBase, branch, "", o); err != nil {
+		if err := runChecks(work, checkBase, o); err != nil {
 			return result, err
 		}
 		return queued(branch, below), nil
 	}
 
-	old := ""
-	if head != "" {
-		// Commits only GitHub has are someone else's, unless jj here rewrote or abandoned them, as
-		// sync does to a branch built on one that merged.
-		if exists(root, fmt.Sprintf("(::%s ~ ::%s) & ::visible_heads()", head, change)) {
-			return result, fmt.Errorf("%s has commits this branch lacks; merge them and publish again", branch)
-		}
-		// A branch rewritten here is checked whole, as a new one is.
-		if exists(root, head+" & ::"+change) {
-			old, _ = commitID(root, head)
-		}
+	// Commits only GitHub has are someone else's, unless jj here rewrote or abandoned them, as sync
+	// does to a branch built on one that merged.
+	if head != "" && exists(root, fmt.Sprintf("(::%s ~ ::%s) & ::visible_heads()", head, change)) {
+		return result, fmt.Errorf("%s has commits this branch lacks; merge them and publish again", branch)
 	}
-	if err := runChecks(work, "origin/"+o.Base, branch, old, o); err != nil {
+	if err := runChecks(work, "origin/"+o.Base, o); err != nil {
 		return result, err
 	}
 	if !fork {
@@ -605,27 +599,19 @@ func names(dir, revset string) ([]string, error) {
 	return strings.Fields(out), nil
 }
 
-// runChecks runs the check command on the commits since base, or with Full the pre-push hook,
-// the full gate. old is the branch's head on GitHub, if it has one.
-func runChecks(work, base, branch, old string, o Options) error {
-	var check *exec.Cmd
-	switch {
-	case o.Instant:
-		return nil
-	case o.Full:
-		remote, _ := gitOut(work, nil, "remote", "get-url", "origin")
-		head, _ := gitOut(work, nil, "rev-parse", "HEAD")
-		if old == "" {
-			old = strings.Repeat("0", len(head))
-		}
-		check = Capped(exec.Command("git", "hook", "run", "--ignore-missing", "pre-push", "--", "origin", remote), work, nil)
-		check.Stdin = strings.NewReader(fmt.Sprintf("refs/heads/%s %s refs/heads/%s %s\n", branch, head, branch, old))
-	case o.Check != "":
-		check = Capped(exec.Command("sh", "-c", o.Check+` "$0"`, base), work, nil)
-	default:
+// runChecks runs the check command on the commits since base, or with Full the full check command.
+func runChecks(work, base string, o Options) error {
+	command := o.Check
+	if o.Full {
+		command = o.FullCheck
+	}
+	if o.Instant || command == "" {
 		return nil
 	}
-	if err := check.Run(); err != nil {
+	if !o.Full {
+		command += ` "$0"`
+	}
+	if err := Capped(exec.Command("sh", "-c", command, base), work, nil).Run(); err != nil {
 		return fmt.Errorf("checks failed: %w", err)
 	}
 	return nil
