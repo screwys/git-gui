@@ -106,6 +106,11 @@ func (r *rufinRelease) run(mode string) error {
 	if err != nil {
 		return err
 	}
+	// --replace moves the tag past the preparation merge; resuming follows it there.
+	if pushed := r.pushedTag(); mode == "resume" && pushed != "" && pushed != target &&
+		r.git("merge-base", "--is-ancestor", target, pushed) == nil {
+		target = pushed
+	}
 	if err := r.tag(target, mode == "replace"); err != nil {
 		return err
 	}
@@ -205,8 +210,8 @@ func (r *rufinRelease) cancelRuns() {
 	}
 }
 
-// tag creates and pushes the signed release tag at target. A pushed tag there is kept.
-func (r *rufinRelease) tag(target string, replace bool) error {
+// pushedTag returns the commit the release tag on origin points at, or "".
+func (r *rufinRelease) pushedTag() string {
 	ref := "refs/tags/" + r.version
 	listed, _ := r.out("git", "ls-remote", "origin", ref, ref+"^{}")
 	remote := ""
@@ -215,6 +220,12 @@ func (r *rufinRelease) tag(target string, replace bool) error {
 			remote = fields[0]
 		}
 	}
+	return remote
+}
+
+// tag creates and pushes the signed release tag at target. A pushed tag there is kept.
+func (r *rufinRelease) tag(target string, replace bool) error {
+	remote := r.pushedTag()
 	if remote == target {
 		fmt.Printf("%s is already pushed at %.12s.\n", r.version, target)
 		return nil
@@ -240,6 +251,7 @@ func (r *rufinRelease) tag(target string, replace bool) error {
 	if err := tag.Run(); err != nil {
 		return fmt.Errorf("git tag: %w", err)
 	}
+	ref := "refs/tags/" + r.version
 	push := []string{"push", "--no-verify", "origin", ref + ":" + ref}
 	if replace {
 		push = append(push, "--force")
