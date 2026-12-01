@@ -87,6 +87,17 @@ while testing against real repositories.
   operations with `jj op revert`, after an untagged snapshot. The daemon deletes the bookmark of a
   PR that merged or closed (`publish.Forget`), and a merge's `--delete-branch` makes the fetch
   delete it.
+- Sync first repairs the workspace (`repair.go`). A stale one, as another workspace's rewrite or
+  a rollback leaves it, gets `jj workspace update-stale`. A crash during a jj write leaves the Git
+  objects it wrote empty, since jj does not flush them, and jj then fails on every command. Repair
+  moves the empty objects and refs to `<git-common-dir>/git-gui/damaged/<time>/` (listing the
+  objects in `lost`), fetches origin, makes the newest operation whose commits all read jj's
+  operation head (only operations failing on a listed object are passed over; their files stay),
+  imports, points each workspace whose working-copy commit is gone at that operation (the
+  `working_copy/checkout` record, whose second field is the operation ID; its files are what it
+  holds), tracks each published branch on origin again and moves working copies from the
+  unsigned copy of a branch's commit onto the signed one GitHub has. `jj op restore` cannot do
+  the rollback: its git import walks the lost commits. Publish calls `sync()` after the push.
 - Session workspaces (`workspace.go`, `git-gui workspace`) live in `.claude/worktrees/<name>`,
   which `.git/info/exclude` keeps out of the shared checkout, and get `cp --reflink` copies of
   `target/debug`, `android/.toolchains` and the devel profile (`.local/profile`, which Rufin's

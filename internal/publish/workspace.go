@@ -85,7 +85,7 @@ func RemoveWorkspace(main, name string) error {
 
 // Workspaces lists the session workspaces by name.
 func Workspaces(main string) []string {
-	listed, _ := jjOut(main, "workspace", "list", "-T", `name ++ "\n"`)
+	listed, _ := jjOut(main, "--ignore-working-copy", "workspace", "list", "-T", `name ++ "\n"`)
 	var out []string
 	for _, name := range strings.Fields(listed) {
 		if name != "default" && name != "publish" {

@@ -27,6 +27,9 @@ func Sync(dir, base string, wait bool) (bool, error) {
 	if !locked {
 		return false, nil
 	}
+	if err := c.repair(); err != nil {
+		return false, err
+	}
 	if err := c.fetch(); err != nil {
 		return false, err
 	}

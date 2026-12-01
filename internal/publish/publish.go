@@ -470,6 +470,8 @@ func Publish(dir string, o Options) (Result, error) {
 	if err != nil {
 		return result, err
 	}
+	// The push signed the commits here; a crash before they reach the disk breaks the checkout.
+	flush()
 	pushed = true
 	c.record(branch)
 	if o.PR != 0 {
