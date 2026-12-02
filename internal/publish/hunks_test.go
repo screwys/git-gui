@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scratch is a jj checkout of one file, f, whose ledger has been started.
@@ -245,5 +246,45 @@ func TestReturningEditsKeepTheirOwner(t *testing.T) {
 	}
 	if got := s.picked("b"); got != "1\n2\n3\n4\n5\n6\n7\nB\n9\n" {
 		t.Fatalf("b's hunks after the branch left: %q", got)
+	}
+}
+
+// A conversation Claude Code continues under a new ID keeps the hunks it wrote under the old one;
+// a fork whose parent goes on working beside it does not take the parent's.
+func TestContinuedSessionKeepsItsHunks(t *testing.T) {
+	s := newScratch(t)
+	transcript := func(id string, from ...string) string {
+		path := filepath.Join(t.TempDir(), id+".jsonl")
+		line := `{"type":"derived-from","sessions":[`
+		for i, f := range from {
+			if i > 0 {
+				line += ","
+			}
+			line += `{"type":"claude_code_session","id":"` + f + `","via":"fork"}`
+		}
+		if err := os.WriteFile(path, []byte(`{"type":"mode"}`+"\n"+line+"]}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	s.edit("old", "", "1", "O", "3", "4", "5", "6", "7", "8", "9")
+	s.record(Event{Session: "new", Call: "n1", Transcript: transcript("new", "old"), Start: true})
+	s.write("1", "O", "3", "4", "5", "6", "7", "N", "9")
+	s.record(Event{Session: "new", Call: "n1", End: true})
+	if got := s.picked("new"); got != "1\nO\n3\n4\n5\n6\n7\nN\n9\n" {
+		t.Fatalf("the continued session picked %q", got)
+	}
+
+	// The parent of a fork works on after the fork started: its hunks stay its own.
+	time.Sleep(1100 * time.Millisecond)
+	s.record(Event{Session: "fork", Call: "f1", Transcript: transcript("fork", "parent"), Start: true})
+	s.record(Event{Session: "fork", Call: "f1", End: true})
+	time.Sleep(1100 * time.Millisecond)
+	s.record(Event{Session: "parent", Call: "p1", Start: true})
+	s.write("1", "O", "P", "4", "5", "6", "7", "N", "9")
+	s.record(Event{Session: "parent", Call: "p1", End: true})
+	picks, err := s.c.pick("fork", []string{"f"}, false)
+	if err != nil || len(picks) != 0 {
+		t.Fatalf("the fork took its parent's hunks: %v %v", picks, err)
 	}
 }

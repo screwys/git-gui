@@ -77,7 +77,11 @@ while testing against real repositories.
   record snapshots (after a call as `operation.username=<session>`), moves the line owners of
   `$XDG_STATE_HOME/git-gui/hunks/<workspace>.json` through the diff since the last record, giving
   it to the one session with a call open (one naming the file wins over Bash), `*` for several and
-  `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Publish takes the
+  `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Claude Code gives a
+  continued conversation a new session ID and lists the old ones in its transcript's
+  `derived-from` record; the ledger's `sessions` keeps them with each ID's first and last hook,
+  and `heir` passes an old ID's hunks to the new one unless the old one ran a hook after the new
+  one's first (a fork working beside it). Publish takes the
   session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
   ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session paths go
   whole. The window's publish tab lists the sessions with uncommitted hunks (`publish.Owners`,

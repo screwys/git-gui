@@ -37,6 +37,7 @@ const SessionEnv = "CLAUDE_CODE_SESSION_ID"
 // an Edit or Write call writes, relative to the workspace root.
 type Event struct {
 	Session, Call, Path string
+	Transcript          string // the session's transcript, which names the IDs it continues
 	Start, End          bool
 }
 
@@ -47,7 +48,87 @@ type ledger struct {
 	Parked  map[string]string  `json:"parked,omitempty"` // the session whose hunks each park holds
 	// The sessions whose hunks each branch's commits hold, for when its edits come back.
 	Branches map[string][]string `json:"branches,omitempty"`
+	Sessions map[string]*seen    `json:"sessions,omitempty"`
 	as       map[string]string   // paths whose next change is given to a session, as unparking does
+}
+
+// seen is when a session's hooks first and last ran here, and the earlier IDs of its
+// conversation: Claude Code gives a continued conversation a new ID and lists the old ones in the
+// transcript's "derived-from" record.
+type seen struct {
+	First int64    `json:"first"`
+	Last  int64    `json:"last"`
+	From  []string `json:"from,omitempty"`
+}
+
+// heir is the session whose hunks an owner's are now: the one that continues it under a new ID,
+// unless the old ID went on working after the new one started, as a fork beside it does.
+func (l *ledger) heir(s string) string {
+	for range 8 {
+		next, found := "", 0
+		for id, d := range l.Sessions {
+			if id == s || !slices.Contains(d.From, s) {
+				continue
+			}
+			if old := l.Sessions[s]; old == nil || old.Last <= d.First {
+				next = id
+				found++
+			}
+		}
+		if found != 1 {
+			return s
+		}
+		s = next
+	}
+	return s
+}
+
+// whose lists who a hunk of the path is now: its writers, each passed to its heir.
+func (l *ledger) whose(o *owners, h hunk, binary bool) []string {
+	raw := o.whose(h)
+	if binary {
+		raw = []string{o.binaryOwner()}
+	}
+	var out []string
+	for _, s := range raw {
+		if s != "" && s != ambiguous {
+			s = l.heir(s)
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// forkedFrom lists the earlier IDs a transcript's conversation had.
+func forkedFrom(transcript string) []string {
+	file, err := os.Open(transcript)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	// The record is near the start.
+	sc := bufio.NewScanner(file)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for n := 0; n < 50 && sc.Scan(); n++ {
+		if !strings.Contains(sc.Text(), `"derived-from"`) {
+			continue
+		}
+		var record struct {
+			Sessions []struct{ ID, Via string }
+		}
+		if json.Unmarshal(sc.Bytes(), &record) != nil {
+			return nil
+		}
+		var ids []string
+		for _, s := range record.Sessions {
+			ids = append(ids, s.ID)
+		}
+		return ids
+	}
+	return nil
 }
 
 // window is a tool call running now.
@@ -256,6 +337,17 @@ func (l *ledger) record(root string, e Event) error {
 	}
 	now := time.Now()
 	l.Windows = slices.DeleteFunc(l.Windows, func(w window) bool { return now.Sub(time.Unix(w.Opened, 0)) > windowLimit })
+	if e.Session != "" {
+		if l.Sessions == nil {
+			l.Sessions = map[string]*seen{}
+		}
+		s := l.Sessions[e.Session]
+		if s == nil {
+			s = &seen{First: now.Unix(), From: forkedFrom(e.Transcript)}
+			l.Sessions[e.Session] = s
+		}
+		s.Last = now.Unix()
+	}
 	if commit != l.Commit {
 		if err := l.update(root, commit); err != nil {
 			return err
@@ -692,10 +784,7 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 			o := l.Files[d.Path]
 			own := map[int]bool{}
 			for i, h := range d.Hunks {
-				who := o.whose(h)
-				if d.Binary {
-					who = []string{o.binaryOwner()}
-				}
+				who := l.whose(o, h, d.Binary)
 				problem := ""
 				switch {
 				case session == "" || slices.Equal(who, []string{session}):
@@ -962,7 +1051,7 @@ func (c Checkout) returning(branch, revset string, op func() error) error {
 		case len(sessions) == 0:
 			return nil
 		case len(sessions) == 1:
-			who = sessions[0]
+			who = l.heir(sessions[0])
 		}
 		had := map[string]map[int]bool{} // what the working copy's diff covered before, by path
 		for _, d := range before {
@@ -1057,10 +1146,7 @@ func Owners(dir string) (Edits, error) {
 		for _, d := range edits {
 			o := l.Files[d.Path]
 			for _, h := range d.Hunks {
-				who := o.whose(h)
-				if d.Binary {
-					who = []string{o.binaryOwner()}
-				}
+				who := l.whose(o, h, d.Binary)
 				for _, s := range who {
 					switch s {
 					case "", ambiguous:

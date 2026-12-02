@@ -258,11 +258,12 @@ func Unpark(args []string) int {
 // session wrote what. A hook must not stop the tool, so it always succeeds.
 func Record([]string) int {
 	var event struct {
-		SessionID     string `json:"session_id"`
-		Cwd           string `json:"cwd"`
-		HookEventName string `json:"hook_event_name"`
-		ToolUseID     string `json:"tool_use_id"`
-		ToolInput     struct {
+		SessionID      string `json:"session_id"`
+		TranscriptPath string `json:"transcript_path"`
+		Cwd            string `json:"cwd"`
+		HookEventName  string `json:"hook_event_name"`
+		ToolUseID      string `json:"tool_use_id"`
+		ToolInput      struct {
 			FilePath     string `json:"file_path"`
 			NotebookPath string `json:"notebook_path"`
 		} `json:"tool_input"`
@@ -281,7 +282,7 @@ func Record([]string) int {
 		}
 		dir = filepath.Dir(file)
 	}
-	e := publish.Event{Session: event.SessionID, Call: event.ToolUseID,
+	e := publish.Event{Session: event.SessionID, Call: event.ToolUseID, Transcript: event.TranscriptPath,
 		Start: event.HookEventName == "PreToolUse", End: strings.HasPrefix(event.HookEventName, "PostToolUse")}
 	if root := publish.WorkspaceRoot(dir); file != "" && root != "" {
 		rel, _ := filepath.Rel(root, file)

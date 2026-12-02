@@ -93,11 +93,11 @@ func (c Checkout) edited(session string) ([]string, error) {
 			return err
 		}
 		for path, o := range l.Files {
-			mine := o.Binary == session || slices.Contains(o.Lines, session)
+			writers := append([]string{o.Binary}, o.Lines...)
 			for _, all := range o.Gaps {
-				mine = mine || slices.Contains(strings.Split(all, ","), session)
+				writers = append(writers, strings.Split(all, ",")...)
 			}
-			if mine {
+			if slices.ContainsFunc(writers, func(s string) bool { return s != "" && s != ambiguous && l.heir(s) == session }) {
 				paths = append(paths, path)
 			}
 		}
@@ -157,7 +157,7 @@ func Unpark(dir, name string) error {
 		if who, ok := l.Parked[name]; ok {
 			l.as = map[string]string{}
 			for _, p := range paths {
-				l.as[p] = who
+				l.as[p] = l.heir(who)
 			}
 			delete(l.Parked, name)
 		}
