@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"fmt"
 	"os/exec"
 	"strings"
 )
@@ -41,18 +40,18 @@ func bootedImage() (repo, staged string) {
 	return repo, staged
 }
 
-// updateOS runs the system's automatic update (rpm-ostreed-automatic.service, which verifies the
-// image's signature and applies AutomaticUpdatePolicy) when repo builds the booted image, so a
-// push whose checks passed reaches this machine without waiting for the update timer.
+// updateOS runs the update the system's timer runs, with its AutomaticUpdatePolicy, when repo
+// builds the booted image, so a push whose checks passed reaches this machine without waiting for
+// the timer. rpm-ostree checks the image's signature against the containers policy.
 func updateOS(repo string) {
 	booted, before := bootedImage()
 	if !strings.EqualFold(booted, repo) {
 		return
 	}
-	out, err := exec.Command("systemctl", "start", "--no-ask-password", "rpm-ostreed-automatic.service").CombinedOutput()
+	out, err := exec.Command("rpm-ostree", "upgrade", "--quiet", "--trigger-automatic-update-policy").CombinedOutput()
 	if err != nil {
 		notify("critical", repo+": system update failed",
-			fmt.Sprintf("%s\njournalctl -u rpm-ostreed-automatic", strings.TrimSpace(string(out))))
+			strings.TrimSpace(string(out)))
 		return
 	}
 	if _, after := bootedImage(); after != "" && after != before {

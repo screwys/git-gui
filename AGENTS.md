@@ -133,8 +133,8 @@ while testing against real repositories.
   (nocblue), sends `follow_push`; the daemon queries that commit's checks every pass (10 s) in a
   second query until they finish, keeps it in `pushes[]` (one per repo and branch, a newer push
   replaces it) and notifies on failure or once all passed. Nothing else follows pushes. A passing
-  push to the repository of the booted image (`ghcr.io/<owner>/<name>`, i.e. nocblue) starts
-  `rpm-ostreed-automatic.service` (`osupdate.go`), which nocblue's polkit rule lets the session start.
+  push to the repository of the booted image (`ghcr.io/<owner>/<name>`, i.e. nocblue) runs
+  `rpm-ostree upgrade --trigger-automatic-update-policy` (`osupdate.go`), as the update timer does.
 - Notifications: failing and conflicting PRs once per head commit (keys persisted), checks passing,
   merges (unless a schedule announces it), schedule outcomes, release workflow conclusions and
   finished jobs. Failures are critical, the rest normal.
