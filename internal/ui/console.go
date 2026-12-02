@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 )
@@ -27,11 +28,13 @@ type console struct {
 	escape        string // an escape sequence split across chunks
 	pendingCR     bool
 	followPending bool
+	pinned        bool // the view shows the end, so output and relayouts keep it there
+	hand          bool // the event being handled is the user's scrolling
 	AutoScroll    bool
 }
 
 func newConsole() *console {
-	c := &console{view: gtk.NewTextView(), tags: map[string]*gtk.TextTag{}, AutoScroll: true}
+	c := &console{view: gtk.NewTextView(), tags: map[string]*gtk.TextTag{}, AutoScroll: true, pinned: true}
 	c.buffer = c.view.Buffer()
 	c.view.SetEditable(false)
 	c.view.SetCursorVisible(false)
@@ -43,10 +46,41 @@ func newConsole() *console {
 	c.scroll = gtk.NewScrolledWindow()
 	c.scroll.SetChild(c.view)
 	c.scroll.SetVExpand(true)
-	// Wrapped line heights keep changing during GTK's incremental layout.
-	// Follow range changes and position corrections after resizing or showing a tab.
+	// Wrapped line heights keep changing during GTK's incremental layout, and GtkTextView moves
+	// the view to keep its top line in place. While pinned, follow range changes and those
+	// corrections; only the user's scrolling unpins the view.
 	c.scroll.VAdjustment().ConnectChanged(c.follow)
-	c.scroll.VAdjustment().ConnectValueChanged(c.follow)
+	c.scroll.VAdjustment().ConnectValueChanged(c.moved)
+	// The wheel, the touchpad and a drag (scrollbar or selection) move the view while their
+	// event is handled; keys move it in an animation afterwards, and a touch pan is claimed by
+	// GtkScrolledWindow before any event reaches another controller.
+	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollVertical)
+	wheel.SetPropagationPhase(gtk.PhaseCapture)
+	wheel.ConnectScroll(func(_, _ float64) bool { c.byHand(); return false })
+	c.scroll.AddController(wheel)
+	drag := gtk.NewEventControllerMotion()
+	drag.SetPropagationPhase(gtk.PhaseCapture)
+	drag.ConnectMotion(func(_, _ float64) {
+		if drag.CurrentEventState()&(gdk.Button1Mask|gdk.Button2Mask|gdk.Button3Mask) != 0 {
+			c.byHand()
+		}
+	})
+	c.scroll.AddController(drag)
+	keys := gtk.NewEventControllerKey()
+	keys.SetPropagationPhase(gtk.PhaseCapture)
+	keys.ConnectKeyPressed(func(keyval, _ uint, _ gdk.ModifierType) bool {
+		switch keyval {
+		case gdk.KEY_Up, gdk.KEY_KP_Up, gdk.KEY_Page_Up, gdk.KEY_KP_Page_Up, gdk.KEY_Home, gdk.KEY_KP_Home:
+			c.pinned = false
+		}
+		return false
+	})
+	c.scroll.AddController(keys)
+	touch := gtk.NewGestureDrag()
+	touch.SetTouchOnly(true)
+	touch.SetPropagationPhase(gtk.PhaseCapture)
+	touch.ConnectDragBegin(func(_, _ float64) { c.pinned = false })
+	c.scroll.AddController(touch)
 	table := c.buffer.TagTable()
 	bold := gtk.NewTextTag("bold")
 	bold.SetObjectProperty("weight", 700)
@@ -201,15 +235,40 @@ func (c *console) trim() {
 	}
 }
 
+// byHand marks the view's moves until the current event is handled as the user's.
+func (c *console) byHand() {
+	if !c.hand {
+		c.hand = true
+		glib.IdleAddPriority(glib.PriorityHigh, func() bool { c.hand = false; return false })
+	}
+}
+
+// moved pins the view once it reaches the end, and unpins it when the user moves it away.
+func (c *console) moved() {
+	adj := c.scroll.VAdjustment()
+	if adj.Value() >= adj.Upper()-adj.PageSize()-1 {
+		c.pinned = true
+	} else if c.hand {
+		c.pinned = false
+	}
+	c.follow()
+}
+
+// SetAutoScroll turns following on or off; turning it on goes to the end.
+func (c *console) SetAutoScroll(on bool) {
+	c.AutoScroll, c.pinned = on, true
+	c.follow()
+}
+
 func (c *console) follow() {
-	if !c.AutoScroll || c.followPending {
+	if !c.AutoScroll || !c.pinned || c.followPending {
 		return
 	}
 	c.followPending = true
 	// Wait until GTK finishes configuring the adjustment before setting its value.
 	glib.IdleAdd(func() bool {
 		c.followPending = false
-		if c.AutoScroll {
+		if c.AutoScroll && c.pinned {
 			adj := c.scroll.VAdjustment()
 			adj.SetValue(adj.Upper() - adj.PageSize())
 		}

@@ -87,16 +87,26 @@ func TestConsoleAutoScroll(t *testing.T) {
 	bottom()
 	c.Append("more output after reaching the line limit\n")
 	bottom()
-	c.AutoScroll = false
 	adj := c.scroll.VAdjustment()
+	c.hand = true
+	adj.SetValue(0)
+	c.hand = false
+	c.AppendStyled("scrolled up\n", "info")
+	settle()
+	if adj.Value() > 1 {
+		t.Error("auto-scroll pulled the view back after the user scrolled up")
+	}
+	adj.SetValue(adj.Upper() - adj.PageSize())
+	c.AppendStyled("back at the end\n", "info")
+	bottom()
+	c.AutoScroll = false
 	adj.SetValue(0)
 	c.AppendStyled("manual scrolling\n", "info")
 	settle()
 	if adj.Value() > 1 {
 		t.Error("auto-scroll moved the view while disabled")
 	}
-	c.AutoScroll = true
-	c.follow()
+	c.SetAutoScroll(true)
 	bottom()
 	c.Clear()
 	c.AppendStyled(strings.Repeat(line, 100), "info")

@@ -405,7 +405,7 @@ func consoleControls(c *console, cleared func(), extra ...gtk.Widgetter) gtk.Wid
 	})
 	scroll := gtk.NewCheckButtonWithLabel("Auto-scroll")
 	scroll.SetActive(true)
-	scroll.ConnectToggled(func() { c.AutoScroll = scroll.Active(); c.follow() })
+	scroll.ConnectToggled(func() { c.SetAutoScroll(scroll.Active()) })
 	copyButton := gtk.NewButtonWithLabel("Copy")
 	copyButton.ConnectClicked(func() { copyText(c.Text()) })
 	clear := gtk.NewButtonWithLabel("Clear")
