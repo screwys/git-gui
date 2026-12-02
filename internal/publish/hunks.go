@@ -667,6 +667,22 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 		if err != nil {
 			return err
 		}
+		// A path names a file: one with no edits must be here, unchanged since it was published.
+		var unknown []string
+		for _, path := range paths {
+			if slices.ContainsFunc(edits, func(d fileDiff) bool { return d.Path == path }) {
+				continue
+			}
+			if info, err := os.Lstat(filepath.Join(c.Root, path)); err != nil {
+				unknown = append(unknown, path+": no such file")
+			} else if info.IsDir() {
+				unknown = append(unknown, path+": a folder; name its files")
+			}
+		}
+		if len(unknown) > 0 {
+			return fmt.Errorf("nothing was published; these paths are not files of the checkout:\n  %s",
+				strings.Join(unknown, "\n  "))
+		}
 		for _, d := range edits {
 			if !slices.Contains(paths, d.Path) {
 				continue // the other side of a rename

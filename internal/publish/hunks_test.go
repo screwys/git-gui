@@ -154,6 +154,25 @@ func TestPublishTakesOnlyTheSessionsHunks(t *testing.T) {
 	}
 }
 
+// A path that names no file of the checkout stops the publish, rather than publishing without it.
+func TestPublishRefusesPathsThatAreNoFiles(t *testing.T) {
+	s := newScratch(t)
+	s.edit("a", "f", "1", "A", "3")
+	_, err := s.c.pick("a", []string{"f", "--body"}, false)
+	if err == nil || !strings.Contains(err.Error(), "--body: no such file") {
+		t.Fatalf("unknown path: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(s.root, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.c.pick("a", []string{"f", "dir"}, false); err == nil || !strings.Contains(err.Error(), "dir: a folder") {
+		t.Fatalf("folder: %v", err)
+	}
+	if picks, err := s.c.pick("a", []string{"f"}, false); err != nil || len(picks) != 1 {
+		t.Fatalf("file: %v", err)
+	}
+}
+
 // A park takes only the parking session's hunks, and unparking gives them back to it whoever
 // unparks.
 func TestParkKeepsOwners(t *testing.T) {
