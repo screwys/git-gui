@@ -44,8 +44,9 @@ while testing against real repositories.
   their own and get a shell-only terminal on `git-tools-shell`.
 - Every view that reads `daemon.json` registers with `onDaemonState`; the daemon replaces the file
   on every pass. Separate GIO monitors per view stopped delivering events, so keep one.
-- The 30 s timer reloads only the working tree of the visible tab (`tab.local`). It must not call
-  anything that queries GitHub.
+- Each daemon pass reloads the visible tab's working tree (`tab.local`) while the window is on
+  screen, and the whole tab (`tab.refresh`, which asks GitHub) only when the daemon's PRs of that
+  project changed. Nothing else in the window polls.
 
 ## Rufin publishing
 

@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
+	"github.com/screwys/git-gui/internal/client"
 	"github.com/screwys/git-gui/internal/config"
 	"github.com/screwys/git-gui/internal/daemon"
 	"github.com/screwys/git-gui/internal/git"
@@ -21,7 +23,7 @@ type tab struct {
 	label   string
 	widget  gtk.Widgetter
 	refresh func()
-	local   func()    // the 30 s working-tree reload; nil when the tab has none
+	local   func()    // the working-tree reload on each daemon pass; nil when the tab has none
 	term    *Terminal // where the project's Commands page shows while the tab is current
 }
 
@@ -33,6 +35,19 @@ type project struct {
 	tabs             []tab
 	commands         *jobPage  // top-bar commands: fetch, pull, sync, Android, restart
 	host             *Terminal // the terminal showing commands
+	slug             string    // "owner/name" on GitHub, as daemon.json names PRs
+	prs              string    // projectPRs when the project last followed a PR change
+}
+
+// projectPRs sums up the daemon's open and leaving PRs of one repository.
+func projectPRs(state daemon.State, slug string) string {
+	var b strings.Builder
+	for _, pr := range slices.Concat(state.PRs, state.Leaving) {
+		if pr.Repo == slug {
+			fmt.Fprintf(&b, "%d %s %s %s\n", pr.Number, pr.Status, pr.Head, pr.Title)
+		}
+	}
+	return b.String()
 }
 
 // Window is the main window.
@@ -120,15 +135,20 @@ func newWindow(app *adw.Application) *Window {
 			glib.IdleAdd(func() { w.refreshActive() })
 		}
 	})
-	// The current subtab's working tree follows the disk while the window is shown.
-	glib.TimeoutAdd(30000, func() bool {
-		if w.IsActive() {
-			p := w.active()
-			if i := p.notebook.CurrentPage(); i >= 0 && i < len(p.tabs) && p.tabs[i].local != nil && !p.commands.Runner.Running() {
-				p.tabs[i].local()
-			}
+	// The current subtab follows the daemon's passes while the window is on screen: its working
+	// tree every pass, and all of it, GitHub lookups included, when the project's PRs changed.
+	onDaemonState(func(state daemon.State) {
+		p := w.active()
+		i := p.notebook.CurrentPage()
+		if !w.IsVisible() || w.IsSuspended() || i < 0 || i >= len(p.tabs) || p.commands.Runner.Running() {
+			return
 		}
-		return true
+		if prs := projectPRs(state, p.slug); prs != p.prs {
+			p.prs = prs
+			w.refreshActive()
+		} else if p.tabs[i].local != nil {
+			p.tabs[i].local()
+		}
 	})
 	w.refreshActive()
 	return w
@@ -170,7 +190,8 @@ func (w *Window) addProjectView(name, repo, kind, stateKey string) *project {
 		real, _ := filepath.EvalSymlinks(repo)
 		stateKey = "project_subtab:" + real
 	}
-	p := &project{name: name, repo: repo, kind: kind, stateKey: stateKey, notebook: gtk.NewNotebook()}
+	p := &project{name: name, repo: repo, kind: kind, stateKey: stateKey, notebook: gtk.NewNotebook(), slug: git.RemoteSlug(repo)}
+	p.prs = projectPRs(client.State(), p.slug)
 	changes := NewChangesTab(repo)
 	changesTab := withTerminal(repo, tab{"Changes", changes.Root, changes.Refresh, changes.Refresh, nil})
 	switch kind {
