@@ -164,6 +164,10 @@ func lockLedger(root string) (*ledger, func(save bool) error, error) {
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, l)
 	}
+	// A ledger saved owning no files has none in its JSON.
+	if l.Files == nil {
+		l.Files = map[string]*owners{}
+	}
 	release := func(save bool) error {
 		defer lock.Close()
 		if !save {
@@ -269,9 +273,6 @@ func (l *ledger) record(root string, e Event) error {
 // update gives what changed since the last record to the tool calls open meanwhile, then keeps
 // only the owners of lines the working copy still changes.
 func (l *ledger) update(root, commit string) error {
-	if l.Files == nil {
-		l.Files = map[string]*owners{}
-	}
 	if l.Commit != "" {
 		// An old commit jj no longer has leaves the changes since unowned.
 		if changed, err := diffOf(root, commit, "--from", l.Commit, "--to", commit); err == nil {
@@ -990,9 +991,6 @@ func (c Checkout) returning(branch, revset string, op func() error) error {
 					o.Lines[at] = who
 				}
 			}
-			if l.Files == nil {
-				l.Files = map[string]*owners{}
-			}
 			if !o.empty() {
 				l.Files[d.Path] = o
 			}
@@ -1024,4 +1022,119 @@ func (c Checkout) forgetPublishers(branches ...string) {
 		}
 		return nil
 	})
+}
+
+// SessionEdits is one session's share of the working copy's uncommitted edits.
+type SessionEdits struct {
+	ID, Title string
+	Paths     []string
+}
+
+// Edits says who wrote the working copy's uncommitted edits, as the last record saw them:
+// Unattributed holds, by path, the hunks no single session wrote.
+type Edits struct {
+	Sessions     []SessionEdits
+	Unattributed map[string][]string
+}
+
+// Owners reads who wrote the edits of the checkout containing dir, without snapshotting it; the
+// daemon and the hooks keep the ledger current.
+func Owners(dir string) (Edits, error) {
+	out := Edits{Unattributed: map[string][]string{}}
+	c, err := Open(dir)
+	if err != nil {
+		return out, err
+	}
+	byID := map[string]*SessionEdits{}
+	err = withLedger(c.Root, func(l *ledger) error {
+		if l.Commit == "" {
+			return nil
+		}
+		edits, err := diffOf(c.Root, l.Commit, "-r", l.Commit)
+		if err != nil {
+			return err
+		}
+		for _, d := range edits {
+			o := l.Files[d.Path]
+			for _, h := range d.Hunks {
+				who := o.whose(h)
+				if d.Binary {
+					who = []string{o.binaryOwner()}
+				}
+				for _, s := range who {
+					switch s {
+					case "", ambiguous:
+						out.Unattributed[d.Path] = append(out.Unattributed[d.Path], h.name(d.Path))
+					default:
+						e := byID[s]
+						if e == nil {
+							e = &SessionEdits{ID: s}
+							byID[s] = e
+						}
+						if !slices.Contains(e.Paths, d.Path) {
+							e.Paths = append(e.Paths, d.Path)
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+	for _, e := range byID {
+		e.Title = SessionTitle(e.ID)
+		out.Sessions = append(out.Sessions, *e)
+	}
+	slices.SortFunc(out.Sessions, func(a, b SessionEdits) int { return strings.Compare(a.Title, b.Title) })
+	return out, err
+}
+
+// SessionTitle is the title Claude Code shows for a session, kept in its transcript, or the start
+// of its ID.
+func SessionTitle(id string) string {
+	home, _ := os.UserHomeDir()
+	found, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", filepath.Base(id)+".jsonl"))
+	for _, path := range found {
+		if title := lastTitle(path); title != "" {
+			return title
+		}
+	}
+	return "session " + short(id)
+}
+
+var titles = map[string]struct {
+	mod   time.Time
+	title string
+}{}
+
+// lastTitle reads the newest title a transcript records. Claude Code repeats it often, so the
+// file's end holds it.
+func lastTitle(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	if cached, ok := titles[path]; ok && cached.mod.Equal(info.ModTime()) {
+		return cached.title
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	const tail = 1 << 20
+	offset := max(info.Size()-tail, 0)
+	data := make([]byte, info.Size()-offset)
+	if _, err := file.ReadAt(data, offset); err != nil {
+		return ""
+	}
+	title := ""
+	const key = `"customTitle":`
+	if i := strings.LastIndex(string(data), key); i >= 0 {
+		_ = json.NewDecoder(strings.NewReader(string(data[i+len(key):]))).Decode(&title)
+	}
+	titles[path] = struct {
+		mod   time.Time
+		title string
+	}{info.ModTime(), title}
+	return title
 }
