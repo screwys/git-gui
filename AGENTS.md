@@ -134,7 +134,7 @@ while testing against real repositories.
   second query until they finish, keeps it in `pushes[]` (one per repo and branch, a newer push
   replaces it) and notifies on failure or once all passed. Nothing else follows pushes. A passing
   push to the repository of the booted image (`ghcr.io/<owner>/<name>`, i.e. nocblue) runs
-  `rpm-ostree upgrade --trigger-automatic-update-policy` (`osupdate.go`), as the update timer does.
+  `rpm-ostree upgrade` (`osupdate.go`).
 - Notifications: failing and conflicting PRs once per head commit (keys persisted), checks passing,
   merges (unless a schedule announces it), schedule outcomes, release workflow conclusions and
   finished jobs. Failures are critical, the rest normal.
