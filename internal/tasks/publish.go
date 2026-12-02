@@ -20,18 +20,27 @@ import (
 
 const publishUsage = `Usage: git-gui publish [OPTIONS] [TITLE [PATH...]]
 
-Publishes work in this jj checkout as a pull request without switching it. The edits of PATHs move
-into a new commit with TITLE on the topic branch; edits not named stay out. The branch stays a
-parent of the working copy until it merges, so the files here stay as they are. The first TITLE
-names the PR, later ones only their commits. Without PATH the branch's existing commits are
-published. Later paths for an open PR go out as their new edits.
+Publishes work in this jj checkout as a pull request without switching it. The publishing
+session's hunks of PATHs move into a new commit with TITLE on the topic branch; other sessions'
+hunks and edits not named stay out, uncommitted. The branch stays a parent of the working copy
+until it merges, so the files here stay as they are. The first TITLE names the PR, later ones only
+their commits. Without PATH the branch's existing commits are published. Later paths for an open
+PR go out as their new edits, the same way.
+
+The session is $CLAUDE_CODE_SESSION_ID, which Claude Code sets for its commands, or --session.
+"git-gui record", run by Claude Code's hooks around Edit, Write, NotebookEdit and Bash, notes who
+wrote each hunk. A path is refused, with its hunks named, when one of them mixes this session's
+lines with another session's, or is unowned (written while no session's tool call ran, such as by
+a background command or by hand) or ambiguous (written while tool calls of several sessions
+ran); "git-gui claim PATH[:LINES]" takes unowned and ambiguous hunks. Without a session, as from
+the window, PATHs go out whole.
 
 --pr publishes onto an open PR someone else opened, a fork's included when it allows edits by
 maintainers. The checkout must already hold that PR's changes ("gh pr diff NUMBER | git apply"):
-every file the PR changes goes out as it is here, besides PATHs, so a file put back to the base
-leaves the PR. The PR keeps its title; TITLE names the commit and, on the first publish, the
-squash commit. Without TITLE the PR is merged with the base, checked and set to auto-merge as it
-is. A fork's PR is the branch "pr/NUMBER" here, which --branch also takes; "git-gui wait-pr
+every file the PR changes goes out as it is here, less other sessions' hunks, besides PATHs, so
+a file put back to the base leaves the PR. The PR keeps its title; TITLE names the commit and, on
+the first publish, the squash commit. Without TITLE the PR is merged with the base, checked and set
+to auto-merge as it is. A fork's PR is the branch "pr/NUMBER" here, which --branch also takes; "git-gui wait-pr
 NUMBER" follows it like one of your own.
 
 Paths whose edits build on edits another open branch of this checkout made in the same files are
@@ -53,13 +62,15 @@ Options:
   --instant         No generation and no checks
   --no-auto-merge   Leave auto-merge off
   --merge-commit    Merge with a merge commit instead of squashing
+  --session ID      The Claude Code session publishing (default: $CLAUDE_CODE_SESSION_ID)
   --print-branch    Print the branch it would publish and stop
 `
 
 // Publish is "git-gui publish": one publish of the checkout in the current directory.
 func Publish(args []string) int {
 	cfg := config.Load()
-	o := publish.Options{Base: git.DefaultBranch("."), AutoMerge: true, Generate: cfg.PublishGenerate, Check: cfg.PublishCheck, FullCheck: cfg.PublishFullCheck}
+	o := publish.Options{Base: git.DefaultBranch("."), AutoMerge: true, Generate: cfg.PublishGenerate, Check: cfg.PublishCheck, FullCheck: cfg.PublishFullCheck,
+		Session: os.Getenv(publish.SessionEnv)}
 	printBranch := false
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		flag := args[0]
@@ -104,6 +115,8 @@ func Publish(args []string) int {
 			o.AutoMerge = false
 		case "--merge-commit":
 			o.MergeCommit = true
+		case "--session":
+			o.Session = value()
 		case "--print-branch":
 			printBranch = true
 		case "-h", "--help":
@@ -217,6 +230,90 @@ func Unpark(args []string) int {
 	return 0
 }
 
+// Record is "git-gui record", run by Claude Code's PreToolUse, PostToolUse and
+// PostToolUseFailure hooks of the tools that write: it notes in the workspace's ledger which
+// session wrote what. A hook must not stop the tool, so it always succeeds.
+func Record([]string) int {
+	var event struct {
+		SessionID     string `json:"session_id"`
+		Cwd           string `json:"cwd"`
+		HookEventName string `json:"hook_event_name"`
+		ToolUseID     string `json:"tool_use_id"`
+		ToolInput     struct {
+			FilePath     string `json:"file_path"`
+			NotebookPath string `json:"notebook_path"`
+		} `json:"tool_input"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&event); err != nil {
+		fmt.Fprintln(os.Stderr, "git-gui record: reading the event:", err)
+		return 0
+	}
+	dir, file := event.Cwd, event.ToolInput.FilePath
+	if file == "" {
+		file = event.ToolInput.NotebookPath
+	}
+	if file != "" {
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(event.Cwd, file)
+		}
+		dir = filepath.Dir(file)
+	}
+	e := publish.Event{Session: event.SessionID, Call: event.ToolUseID,
+		Start: event.HookEventName == "PreToolUse", End: strings.HasPrefix(event.HookEventName, "PostToolUse")}
+	if root := publish.WorkspaceRoot(dir); file != "" && root != "" {
+		rel, _ := filepath.Rel(root, file)
+		e.Path = filepath.ToSlash(rel)
+	}
+	if err := publish.Hook(dir, e); err != nil {
+		fmt.Fprintln(os.Stderr, "git-gui record:", err)
+	}
+	return 0
+}
+
+const claimUsage = `Usage: git-gui claim [--session ID] PATH[:LINE[-LINE]]...
+
+Gives this Claude Code session the unowned and ambiguous edits of each PATH, or of the hunks
+touching those lines of the working copy, so git-gui publish takes them. Unowned edits were made
+while no session's tool call ran (a background command, a hand edit); ambiguous ones while tool
+calls of several sessions ran. The session is $CLAUDE_CODE_SESSION_ID unless --session names it.
+`
+
+// Claim is "git-gui claim": unowned and ambiguous hunks become the session's.
+func Claim(args []string) int {
+	session := os.Getenv(publish.SessionEnv)
+	if len(args) > 1 && args[0] == "--session" {
+		session, args = args[1], args[2:]
+	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		fmt.Print(claimUsage)
+		return 2
+	}
+	for _, arg := range args {
+		path, lines, _ := strings.Cut(arg, ":")
+		from, to := 0, 0
+		if lines != "" {
+			a, b, ranged := strings.Cut(lines, "-")
+			var err error
+			from, err = strconv.Atoi(a)
+			to = from
+			if ranged && err == nil {
+				to, err = strconv.Atoi(b)
+			}
+			if err != nil || from <= 0 || to < from {
+				fmt.Println("lines are LINE or LINE-LINE:", arg)
+				return 2
+			}
+		}
+		taken, err := publish.Claim(".", session, filepath.ToSlash(path), from, to)
+		if err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		fmt.Printf("%s: took %d hunks.\n", arg, taken)
+	}
+	return 0
+}
+
 // Status is "git-gui status", the start of an agent session in a checkout: it syncs it, names
 // PRs that need their session and what the checkout's open branches already carry.
 func Status([]string) int {
@@ -296,7 +393,7 @@ func Status([]string) int {
 	case len(dirty) == 0:
 		fmt.Println("No uncommitted edits.")
 	case shared:
-		fmt.Printf("Other sessions' work in progress (%d files). Publish every file your task touches whole, theirs included; never stop over them.\n", len(dirty))
+		fmt.Printf("Uncommitted edits in %d files, other sessions' included. git-gui publish takes only this session's hunks of the paths it names.\n", len(dirty))
 	default:
 		fmt.Printf("Uncommitted edits in this workspace: %d files.\n", len(dirty))
 	}

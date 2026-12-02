@@ -26,6 +26,7 @@ type Options struct {
 	Base, Branch, Title string
 	PR                  int      // publish onto this open PR's branch, a contributor's fork included
 	Paths               []string // the uncommitted edits to commit; nothing else here is published
+	Session             string   // the Claude Code session publishing: only its hunks of Paths go out
 	Body                string
 	BodySet             bool
 	Run                 string // a command whose changes in the publish workspace are published
@@ -276,6 +277,14 @@ func Publish(dir string, o Options) (Result, error) {
 		o.Body, o.BodySet = body, true
 	}
 
+	// The paths as the branch gets them: their base plus the session's own hunks.
+	var picks []picked
+	if len(o.Paths) > 0 {
+		if picks, err = c.pick(o.Session, o.Paths, o.PR != 0); err != nil {
+			return Result{}, err
+		}
+	}
+
 	// The change to publish: a new one holding the paths' edits, or the branch as it stands.
 	base, err := c.base()
 	if err != nil {
@@ -335,21 +344,35 @@ func Publish(dir string, o Options) (Result, error) {
 		return Result{}, err
 	}
 
-	// The paths' edits move into the change, which becomes a parent of the working copy, so the
-	// files here stay as they are.
+	// The picked edits move into the change, which becomes a parent of the working copy, so the
+	// files here stay as they are and other sessions' hunks stay uncommitted in them.
 	before, _ := commitID(root, "@")
 	inCheckout := false
 	if created && len(o.Paths) > 0 {
+		var tool []string
+		var moved []string
+		cleanup := func() {}
+		if len(picks) > 0 {
+			if tool, cleanup, err = c.stage(picks); err != nil {
+				_ = jjRun(root, "abandon", change)
+				return Result{}, err
+			}
+			for _, p := range picks {
+				moved = append(moved, p.path)
+			}
+		}
 		if o.PR != 0 {
-			// Someone else's PR goes out with its files exactly as they are here.
-			if err := jjRun(root, append([]string{"restore", "--from", "@", "--into", change}, fileset(o.Paths)...)...); err != nil {
+			// Someone else's PR goes out with its files as they are here, less other sessions' hunks.
+			if err = jjRun(root, append(append([]string{"restore", "--from", "@", "--into", change}, tool...), fileset(o.Paths)...)...); err != nil {
+				cleanup()
 				_ = jjRun(root, "abandon", change)
 				return Result{}, err
 			}
 			err = c.addParent(change)
-		} else if err = c.addParent(change); err == nil {
-			_, err = jjOut(root, append([]string{"squash", "--from", "@", "--into", change}, fileset(o.Paths)...)...)
+		} else if err = c.addParent(change); err == nil && len(moved) > 0 {
+			_, err = jjOut(root, append(append([]string{"squash", "--from", "@", "--into", change}, tool...), fileset(moved)...)...)
 		}
+		cleanup()
 		if err == nil && exists(root, change+" & conflicts()") {
 			err = fmt.Errorf("the requested paths do not apply onto %s; sync them and retry", branch)
 		}

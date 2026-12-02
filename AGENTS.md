@@ -60,16 +60,26 @@ while testing against real repositories.
   With the default, a fetch that sees a merged branch deleted abandons its commits, rebasing other
   workspaces' working copies from the fetching one.
 - `git-gui publish` makes the branch's next commit on the base, the branch, or the open branches
-  whose edits the paths build on, adds it as a parent of `@`, and moves the paths' edits into it
-  with `jj squash`, so the files here never change. The bookmark is set at once, so rerunning a
+  whose edits the paths build on, adds it as a parent of `@`, and moves the session's hunks of the
+  paths into it with `jj squash --tool git-gui-hunks`, a diff editor that writes the picked
+  contents, so the files here never change and other sessions' hunks stay in `@`. The bookmark is set at once, so rerunning a
   stopped publish continues it. Generate and check run in the `publish` workspace at
   `<git-common-dir>/git-gui/publish`, on an empty child of the commit; what generation changes is
   squashed in from the checkout (`publish@`), and `keepEdits` gives back the checkout's version
   of a file whose edit made there conflicts with it. `--run` without paths leaves the commit out
   of `@`, as the release prep needs. `--pr N` builds on the PR's head (`N@pull` for a fork,
   fetched into `refs/remotes/pull/N`, which also marks the PR adopted) and restores the files from
-  `@` whole. Pushes go through `jj git push`, which signs; a fork's goes to its URL with
+  `@` the same way, whole but for other sessions' hunks. Pushes go through `jj git push`, which signs; a fork's goes to its URL with
   `git push` after `jj sign`.
+- Hunk ownership (`hunks.go`): Claude Code's PreToolUse, PostToolUse and PostToolUseFailure hooks
+  for Edit, Write, NotebookEdit and Bash (in `~/.claude/settings.json`) run `git-gui record`. Each
+  record snapshots (after a call as `operation.username=<session>`), moves the line owners of
+  `$XDG_STATE_HOME/git-gui/hunks/<workspace>.json` through the diff since the last record, giving
+  it to the one session with a call open (one naming the file wins over Bash), `*` for several and
+  `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Publish takes the
+  session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
+  ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session (the window)
+  paths go whole. `park` still moves whole paths.
 - Queued publishes (`queue.go`) are bookmarks that are not pushed and have other open branches
   below them; the daemon's schedule reruns `git-gui publish --branch <branch>` once none of those
   is open. Cancelling abandons the branch's own commits with `--restore-descendants`, so the edits
@@ -140,8 +150,12 @@ while testing against real repositories.
   finished jobs. Failures are critical, the rest normal.
 - Every PR that leaves the open search stays in `leaving` until GitHub reports it merged or closed.
   A Rufin merge or close syncs the checkout at `rufin_repo_path` and its session workspaces,
-  waiting while a publish holds the lock. Every pass snapshots them, so `jj op restore` can bring
-  back an edit a stash, reset or checkout threw away.
+  waiting while a publish holds the lock. Every pass records them in the hunk ledger, which
+  snapshots them, so `jj op restore` can bring back an edit a stash, reset or checkout threw away.
+  Once a day, while no publish or tool call runs, it abandons operations older than a week
+  (`PruneOperations`), but none from the oldest workspace's recorded operation on, and points each
+  workspace's `working_copy/checkout` record at its rewritten operation: abandoning rewrites every
+  later operation, and a workspace left on an old ID fails every command. Then `jj util gc`.
 - Releases: the window calls `follow_release` with repo, kind, tag, its pid and the job path. The
   daemon polls a followed release every pass while a release job runs, a workflow is unfinished or
   the window asked, every 5 minutes while only the window lives, and stops once the runs finished

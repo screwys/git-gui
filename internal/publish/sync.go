@@ -206,10 +206,6 @@ func (c Checkout) otherCopies() string {
 	return strings.Join(revsets, " | ")
 }
 
-// Snapshot records the checkout's edits in jj's operation log, so an edit lost to a stash, reset
-// or checkout can be restored with "jj op restore".
-func Snapshot(root string) { _, _ = jjOut(root, "util", "snapshot") }
-
 // Forget drops a branch whose PR merged or closed, so the next sync takes its commits out of the
 // checkout; for someone else's PR also its head here. GitHub's branch stays as it is.
 func Forget(root, branch string, number int) {

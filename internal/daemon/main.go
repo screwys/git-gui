@@ -91,14 +91,16 @@ type daemon struct {
 
 func (d *daemon) pass(ctx context.Context) error {
 	// Each pass records the checkouts' edits in jj's operation log, so an edit a stash, reset or
-	// checkout throws away can be restored.
+	// checkout throws away can be restored, and in the hunk ledger, which gives what changed
+	// to the tool calls running meanwhile.
 	for _, checkout := range d.checkouts {
-		publish.Snapshot(checkout)
+		_ = publish.Record(checkout, publish.Event{})
 		for _, name := range publish.Workspaces(checkout) {
-			publish.Snapshot(publish.WorkspacePath(checkout, name))
+			_ = publish.Record(publish.WorkspacePath(checkout, name), publish.Event{})
 		}
 	}
-	// Once a day the build directories lose what no build has used for days.
+	// Once a day the build directories lose what no build has used for days, and jj's operation
+	// log the operations older than a week, once no publish or tool call runs.
 	if time.Since(d.pruned) > 24*time.Hour {
 		d.pruned = time.Now()
 		var checkouts []string
@@ -108,6 +110,9 @@ func (d *daemon) pass(ctx context.Context) error {
 		go func() {
 			for _, checkout := range checkouts {
 				publish.PruneBuilds(checkout)
+				for try := 0; try < 120 && !publish.PruneOperations(checkout); try++ {
+					time.Sleep(time.Minute)
+				}
 			}
 		}()
 	}
@@ -148,9 +153,4 @@ func (d *daemon) save() error {
 // StatePath is the state file the window and other readers use.
 func StatePath() string { return filepath.Join(stateHome(), "git-gui", "daemon.json") }
 
-func stateHome() string {
-	if home := os.Getenv("XDG_STATE_HOME"); home != "" {
-		return home
-	}
-	return filepath.Join(os.Getenv("HOME"), ".local", "state")
-}
+func stateHome() string { return publish.StateHome() }

@@ -23,8 +23,12 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
 - Session workspaces (`git-gui workspace`, also Claude Code's WorktreeCreate and WorktreeRemove
   hooks) get copy-on-write copies of the build directory and the devel profile, so builds and
   Store versions in one never touch another's.
+- Claude Code sessions sharing one jj checkout can edit the same files: hooks record which session
+  wrote each hunk, and `git-gui publish` takes only the publishing session's, leaving the others'
+  uncommitted. Hunks it can't attribute are refused by name until `git-gui claim` takes them.
 - Once a day git-gui-daemon prunes the build directories of the checkout, its session workspaces
-  and its publish workspace: crates no build has used for three days go, the rest stays.
+  and its publish workspace: crates no build has used for three days go, the rest stays. jj's
+  operation log keeps a week.
 - A contributor's PR lands the same way: `git-gui publish --pr NUMBER` commits your rework onto
   their branch, fork included, so their PR is the one that merges.
 - Your open PRs, and the PRs of others you published onto, are watched: a PR that falls behind its base while auto-merge waits gets updated,
@@ -50,10 +54,21 @@ gh auth login
 enables and restarts the `git-gui-daemon` user service. Run the same two commands again after
 updating. The first build takes several minutes because it compiles the GTK bindings.
 
+For Claude Code sessions sharing a jj checkout, add the hooks that record who wrote what to
+`~/.claude/settings.json`:
+
+```json
+"hooks": {
+  "PreToolUse": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}],
+  "PostToolUse": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}],
+  "PostToolUseFailure": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}]
+}
+```
+
 Projects default to `~/Projects/Rufin`, `~/Projects/Igloo` and `~/Projects/nocblue`; change them
 in **Preferences**.
 
 ## Files
 
-Settings and window state are in `~/.config/git-gui`. Command logs and the daemon's state are in
-`~/.local/state/git-gui`, and `journalctl --user -u git-gui-daemon` shows the daemon's log.
+Settings and window state are in `~/.config/git-gui`. Command logs, the daemon's state and the
+hunk ledgers (`hunks/`) are in `~/.local/state/git-gui`, and `journalctl --user -u git-gui-daemon` shows the daemon's log.

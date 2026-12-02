@@ -4,7 +4,8 @@
 // the daemon's user service. "git-gui daemon" is that always-on service: it runs commands and
 // watches pull requests and releases. "supervise" is started by the daemon,
 // "push" is the last step of a Commit & Push job, and "release" tags and publishes a release of a
-// project. "publish", "sync" and "status" publish from a shared checkout, "rufin-release" releases
+// project. "publish", "sync" and "status" publish from a shared checkout, "record" (run by Claude
+// Code's hooks) and "claim" say which session wrote which hunks there, "rufin-release" releases
 // Rufin, "wait-pr" waits for the daemon's verdict on a PR and "wait-push" on a commit pushed
 // straight to a branch.
 package main
@@ -45,6 +46,10 @@ func main() {
 			os.Exit(tasks.Publish(os.Args[2:]))
 		case "sync":
 			os.Exit(tasks.Sync(os.Args[2:]))
+		case "record":
+			os.Exit(tasks.Record(os.Args[2:]))
+		case "claim":
+			os.Exit(tasks.Claim(os.Args[2:]))
 		case "park":
 			os.Exit(tasks.Park(os.Args[2:]))
 		case "unpark":
