@@ -71,7 +71,7 @@ func (d *daemon) followingPushes() bool {
 }
 
 // watchPushes reads the checks of every followed push still running and notifies when they fail
-// or all pass.
+// or all pass. A passing push to the repository of the booted image updates the system.
 func (d *daemon) watchPushes(ctx context.Context) error {
 	d.mu.Lock()
 	var follow []Push
@@ -94,6 +94,7 @@ func (d *daemon) watchPushes(ctx context.Context) error {
 		return err
 	}
 	var notices [][3]string
+	var passed []string
 	d.mu.Lock()
 	for i, followed := range follow {
 		var node struct {
@@ -133,11 +134,17 @@ func (d *daemon) watchPushes(ctx context.Context) error {
 			notices = append(notices, [3]string{"critical", subject + ": checks failed", strings.Join(p.Failed, ", ") + "\n" + p.Title})
 		case p.Status == "passing":
 			notices = append(notices, [3]string{"normal", subject + ": checks passed", p.Title})
+			if !slices.Contains(passed, p.Repo) {
+				passed = append(passed, p.Repo)
+			}
 		}
 	}
 	d.mu.Unlock()
 	for _, notice := range notices {
 		notify(notice[0], notice[1], notice[2])
+	}
+	for _, repo := range passed {
+		go updateOS(repo)
 	}
 	return nil
 }
