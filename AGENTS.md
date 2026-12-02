@@ -79,8 +79,11 @@ while testing against real repositories.
   it to the one session with a call open (one naming the file wins over Bash), `*` for several and
   `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Publish takes the
   session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
-  ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session (the window)
-  paths go whole. The ledger's `branches` names the sessions each branch's commits hold; when a
+  ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session paths go
+  whole. The window's publish tab lists the sessions with uncommitted hunks (`publish.Owners`,
+  read from the ledger without a snapshot, titled from the `customTitle` at the end of each
+  session's transcript under `~/.claude/projects`), lets only the picked session's files be checked,
+  always passes `--session`, and its "Give to" button claims the unattributed hunks. The ledger's `branches` names the sessions each branch's commits hold; when a
   closed branch or a cancelled queued publish gives its edits back with `--restore-descendants`
   (`returning`), the files stay and the base loses them, so the lines `@`'s diff covers only
   afterwards go to that session, or are ambiguous for several.

@@ -26,6 +26,7 @@ type FileList struct {
 	checkNew bool
 
 	Files      []git.File
+	Notes      map[string]string // a dim note after a row's folder, such as who wrote it
 	selectable map[string]bool
 	checked    map[string]bool
 	checks     map[string]*gtk.CheckButton
@@ -205,6 +206,14 @@ func (f *FileList) row(file git.File) gtk.Widgetter {
 	where.SetHExpand(true)
 	where.SetEllipsize(2) // middle
 	box.SetTooltipText(file.Path)
+	var note *gtk.Label
+	if text := f.Notes[file.Path]; text != "" {
+		note = gtk.NewLabel(text)
+		note.AddCSSClass("dim")
+		note.SetEllipsize(3) // end
+		note.SetMaxWidthChars(24)
+		box.SetTooltipText(file.Path + "\n" + text)
+	}
 	counts := gtk.NewLabel("")
 	switch {
 	case file.Binary:
@@ -218,6 +227,9 @@ func (f *FileList) row(file git.File) gtk.Widgetter {
 	box.Append(letter)
 	box.Append(name)
 	box.Append(where)
+	if note != nil {
+		box.Append(note)
+	}
 	box.Append(counts)
 	return box
 }

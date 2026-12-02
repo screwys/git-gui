@@ -32,8 +32,8 @@ The session is $CLAUDE_CODE_SESSION_ID, which Claude Code sets for its commands,
 wrote each hunk. A path is refused, with its hunks named, when one of them mixes this session's
 lines with another session's, or is unowned (written while no session's tool call ran, such as by
 a background command or by hand) or ambiguous (written while tool calls of several sessions
-ran); "git-gui claim PATH[:LINES]" takes unowned and ambiguous hunks. Without a session, as from
-the window, PATHs go out whole.
+ran); "git-gui claim PATH[:LINES]" takes unowned and ambiguous hunks. The window publishes the
+session picked in it. Without a session, PATHs go out whole.
 
 --pr publishes onto an open PR someone else opened, a fork's included when it allows edits by
 maintainers. The checkout must already hold that PR's changes ("gh pr diff NUMBER | git apply"):

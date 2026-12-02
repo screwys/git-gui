@@ -77,6 +77,16 @@ type PublishTab struct {
 	banner               *gtk.Box
 	bannerText           *gtk.Label
 
+	// The session whose hunks a publish takes, picked from those that wrote uncommitted edits.
+	sessionList *gtk.StringList
+	sessionPick *gtk.DropDown
+	owners      publish.Edits
+	chosen      string // the picked session's ID
+	filling     bool   // the session list is being refilled
+	claimRow    *gtk.Box
+	claimLabel  *gtk.Label
+	claimButton *gtk.Button
+
 	working    []git.File // uncommitted changes, the selectable rows
 	shown      []git.File // every row: the branch's changes since its base, then the rest
 	left       string     // the comparison's base commit; "" when the branch comparison failed
@@ -98,6 +108,29 @@ func NewPublishTab(repo string) *PublishTab {
 		branches: newListGroup("Open Branches"), workspaces: newListGroup("Run the App"), runs: map[string]*jobPage{}}
 	left := gtk.NewBox(gtk.OrientationVertical, 8)
 	margins(left, 8)
+	t.sessionList = gtk.NewStringList(nil)
+	t.sessionPick = gtk.NewDropDown(t.sessionList, nil)
+	t.sessionPick.SetHExpand(true)
+	t.sessionPick.SetTooltipText("The Claude Code session whose edits this publish takes; other sessions' hunks stay here")
+	t.sessionPick.NotifyProperty("selected", func() {
+		if !t.filling {
+			t.chooseSession()
+		}
+	})
+	left.Append(row("Session:", t.sessionPick))
+	t.claimLabel = gtk.NewLabel("")
+	t.claimLabel.AddCSSClass("modified")
+	t.claimLabel.SetXAlign(0)
+	t.claimLabel.SetWrap(true)
+	t.claimLabel.SetHExpand(true)
+	t.claimButton = gtk.NewButtonWithLabel("Give to Session")
+	t.claimButton.SetHAlign(gtk.AlignStart)
+	t.claimButton.ConnectClicked(t.claim)
+	t.claimRow = gtk.NewBox(gtk.OrientationVertical, 4)
+	t.claimRow.Append(t.claimLabel)
+	t.claimRow.Append(t.claimButton)
+	t.claimRow.SetVisible(false)
+	left.Append(t.claimRow)
 	left.Append(t.files.Root)
 	t.branchError = gtk.NewLabel("Branch diff unavailable")
 	t.branchError.AddCSSClass("deleted")
@@ -542,7 +575,9 @@ func (t *PublishTab) RefreshFiles() {
 		t.branchError.SetTooltipText(err.Error())
 		t.branchError.SetVisible(true)
 	}
-	t.files.SetFiles(t.shown, paths(working))
+	t.owners, err = publish.Owners(t.repo)
+	t.showSessions(err)
+	t.files.SetFiles(t.shown, t.sessionFiles())
 	t.showBranches()
 	if t.left == "" {
 		t.files.Title.SetText(fmt.Sprintf("Uncommitted (%d)", len(t.shown)))
@@ -558,6 +593,110 @@ func (t *PublishTab) RefreshFiles() {
 		t.diff.ShowMessage("Clean working tree", "Clean working tree")
 	}
 	t.updateButton()
+}
+
+// showSessions lists the sessions that wrote uncommitted edits, keeping the picked one, notes
+// each row with who wrote it and offers the hunks no single session wrote to the picked one.
+func (t *PublishTab) showSessions(err error) {
+	labels := []string{}
+	index := 0
+	for i, s := range t.owners.Sessions {
+		labels = append(labels, fmt.Sprintf("%s (%s)", s.Title, fileCount(s.Paths)))
+		if s.ID == t.chosen {
+			index = i
+		}
+	}
+	t.chosen = ""
+	if len(labels) == 0 {
+		labels = []string{"No session has uncommitted edits"}
+	} else {
+		t.chosen = t.owners.Sessions[index].ID
+	}
+	t.filling = true
+	setStrings(t.sessionList, labels)
+	t.sessionPick.SetSelected(uint(index))
+	t.filling = false
+	t.sessionPick.SetSensitive(t.chosen != "")
+	if err != nil {
+		t.sessionPick.SetTooltipText("Who wrote the edits is unknown: " + err.Error())
+	}
+
+	notes := map[string][]string{}
+	for _, s := range t.owners.Sessions {
+		for _, p := range s.Paths {
+			notes[p] = append(notes[p], s.Title)
+		}
+	}
+	var unattributed, hunks []string
+	for p, names := range t.owners.Unattributed {
+		notes[p] = append(notes[p], "unattributed")
+		unattributed = append(unattributed, p)
+		hunks = append(hunks, names...)
+	}
+	t.files.Notes = map[string]string{}
+	for p, who := range notes {
+		t.files.Notes[p] = strings.Join(who, ", ")
+	}
+	slices.Sort(unattributed)
+	slices.Sort(hunks)
+	t.claimRow.SetVisible(len(unattributed) > 0)
+	t.claimLabel.SetText("Unattributed edits, held back from every publish: " + strings.Join(unattributed, ", "))
+	t.claimLabel.SetTooltipText(strings.Join(hunks, "\n"))
+	t.claimButton.SetSensitive(t.chosen != "")
+	if s := t.session(); s != nil {
+		t.claimButton.SetLabel("Give to " + s.Title)
+	}
+}
+
+// session is the picked session, or nil.
+func (t *PublishTab) session() *publish.SessionEdits {
+	for i, s := range t.owners.Sessions {
+		if s.ID == t.chosen {
+			return &t.owners.Sessions[i]
+		}
+	}
+	return nil
+}
+
+// sessionFiles lists the uncommitted files the picked session wrote in: the rows that can be
+// checked.
+func (t *PublishTab) sessionFiles() []string {
+	out := []string{}
+	if s := t.session(); s != nil {
+		for _, f := range t.working {
+			if slices.Contains(s.Paths, f.Path) {
+				out = append(out, f.Path)
+			}
+		}
+	}
+	return out
+}
+
+func (t *PublishTab) chooseSession() {
+	if i := int(t.sessionPick.Selected()); i < len(t.owners.Sessions) {
+		t.chosen = t.owners.Sessions[i].ID
+		t.claimButton.SetLabel("Give to " + t.owners.Sessions[i].Title)
+	}
+	t.files.SetFiles(t.shown, t.sessionFiles())
+	t.updateButton()
+}
+
+// claim gives the hunks no single session wrote to the picked session.
+func (t *PublishTab) claim() {
+	s := t.session()
+	if s == nil {
+		return
+	}
+	var failed []string
+	for path := range t.owners.Unattributed {
+		if _, err := publish.Claim(t.repo, s.ID, path, 0, 0); err != nil {
+			failed = append(failed, path+": "+err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		alert(t.Root, "Give Edits to "+s.Title, strings.Join(failed, "\n"))
+	}
+	t.RefreshFiles()
 }
 
 func paths(files []git.File) []string {
@@ -856,7 +995,17 @@ func (t *PublishTab) publish() {
 	f := t.form()
 	f.Base = t.baseBranch()
 	checked := t.files.Checked()
-	partial := len(checked) > 0 && len(checked) < len(t.working)
+	session, mine := t.session(), t.sessionFiles()
+	partial := len(checked) > 0 && len(checked) < len(mine)
+	// Nothing checked publishes every file the picked session wrote in; only its hunks go.
+	selected := checked
+	if len(selected) == 0 {
+		selected = mine
+	}
+	if len(t.working) > 0 && len(selected) == 0 {
+		alert(t.Root, "Publish", "No session's edits are picked. Pick the session whose edits to publish; give unattributed edits to it first.")
+		return
+	}
 	if len(t.working) > 0 && f.Title == "" {
 		alert(t.Root, "Commit Subject", "Enter a subject for the changes being committed.")
 		return
@@ -892,16 +1041,12 @@ func (t *PublishTab) publish() {
 		args = append(args, "--no-auto-merge")
 	}
 	retry := slices.Clone(args)
+	if len(selected) > 0 {
+		args = append(args, "--session", session.ID)
+	}
 	prTitle := t.prTitle()
 	if f.Title != "" && (len(t.working) > 0 || prTitle == "") {
 		args = append(args, f.Title)
-	}
-	// Nothing checked publishes every file shown.
-	selected := checked
-	if len(selected) == 0 {
-		for _, file := range t.working {
-			selected = append(selected, file.Path)
-		}
 	}
 	args = append(args, selected...)
 
@@ -914,11 +1059,15 @@ func (t *PublishTab) publish() {
 	if len(t.working) > 0 {
 		commit = f.Title
 	}
-	files := fmt.Sprintf("All %d files", len(t.working))
+	files := fmt.Sprintf("All %d files", len(selected))
 	if partial {
-		files = fmt.Sprintf("%d of %d files", len(checked), len(t.working))
+		files = fmt.Sprintf("%d of %d files", len(checked), len(mine))
 	}
-	details := []detail{{"Branch Target", f.Branch + " → " + f.Base}, {"PR Title", shownTitle}, {"Commit", commit}, {"Files Included", files}}
+	details := []detail{{"Branch Target", f.Branch + " → " + f.Base}, {"PR Title", shownTitle}, {"Commit", commit}}
+	if session != nil && len(selected) > 0 {
+		details = append(details, detail{"Session", session.Title + ", its hunks only"})
+	}
+	details = append(details, detail{"Files Included", files})
 	localChecks := "Focused"
 	if f.Full {
 		localChecks = "Full"
