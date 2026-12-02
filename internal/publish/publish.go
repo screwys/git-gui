@@ -46,9 +46,6 @@ type Result struct {
 	Queued   []string
 }
 
-// AllowBodyEnv must be 1 for a publish that sets the PR body: bodies are the user's own text.
-const AllowBodyEnv = "GIT_GUI_ALLOW_PR_BODY"
-
 // pullRefs hold the heads of PRs someone else opened that were published onto from here; jj reads
 // one as the branch "N@pull". A fork's PR is the bookmark "pr/N" here.
 const pullRefs = "refs/remotes/pull/"
@@ -170,9 +167,6 @@ func Publish(dir string, o Options) (Result, error) {
 	c, err := Open(dir)
 	if err != nil {
 		return Result{}, err
-	}
-	if o.BodySet && os.Getenv(AllowBodyEnv) != "1" {
-		return Result{}, fmt.Errorf("refusing a PR body; set %s=1 only for text the user gave", AllowBodyEnv)
 	}
 	unlock, _ := c.Lock(true)
 	defer unlock()

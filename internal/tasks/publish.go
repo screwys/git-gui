@@ -51,12 +51,12 @@ BRANCH".
 The project's generate command runs before committing and its check command before pushing, both
 in the publish workspace on exactly the published commits.
 
-Options:
+Options, anywhere on the line ("--" ends them):
   --base BRANCH     Base branch (default: the repository's default branch)
   --branch BRANCH   Topic branch (default: named after TITLE)
   --pr NUMBER       Publish onto this open PR's branch instead of a topic branch of your own
-  --body TEXT       PR body; needs GIT_GUI_ALLOW_PR_BODY=1, only for text the user gave
-  --body-file PATH  PR body read from PATH; the same rule applies
+  --body TEXT       PR body
+  --body-file PATH  PR body read from PATH
   --run COMMAND     Run COMMAND in the publish workspace and publish what it changes
   --full            Run the full check command instead of the check command
   --instant         No generation and no checks
@@ -72,9 +72,19 @@ func Publish(args []string) int {
 	o := publish.Options{Base: git.DefaultBranch("."), AutoMerge: true, Generate: cfg.PublishGenerate, Check: cfg.PublishCheck, FullCheck: cfg.PublishFullCheck,
 		Session: os.Getenv(publish.SessionEnv)}
 	printBranch := false
-	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+	// Options may come before, between or after TITLE and the paths; "--" ends them.
+	var positional []string
+	for len(args) > 0 {
 		flag := args[0]
 		args = args[1:]
+		if flag == "--" {
+			positional = append(positional, args...)
+			break
+		}
+		if !strings.HasPrefix(flag, "-") || flag == "-" {
+			positional = append(positional, flag)
+			continue
+		}
 		value := func() string {
 			if len(args) == 0 {
 				fmt.Println(flag, "needs a value")
@@ -132,11 +142,11 @@ func Publish(args []string) int {
 		fmt.Println("choose either --full or --instant")
 		return 2
 	}
-	if len(args) > 0 {
-		o.Title, args = args[0], args[1:]
+	if len(positional) > 0 {
+		o.Title, positional = positional[0], positional[1:]
 	}
-	if len(args) > 0 {
-		o.Paths = args
+	if len(positional) > 0 {
+		o.Paths = positional
 	}
 	if printBranch {
 		if o.PR != 0 {

@@ -881,7 +881,6 @@ func (t *PublishTab) publish() {
 	env := map[string]string{}
 	if f.BodyModified {
 		args = append(args, "--body", f.Body)
-		env[publish.AllowBodyEnv] = "1"
 	}
 	if f.Full {
 		args = append(args, "--full")
