@@ -79,7 +79,10 @@ while testing against real repositories.
   `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Publish takes the
   session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
   ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session (the window)
-  paths go whole.
+  paths go whole. The ledger's `branches` names the sessions each branch's commits hold; when a
+  closed branch or a cancelled queued publish gives its edits back with `--restore-descendants`
+  (`returning`), the files stay and the base loses them, so the lines `@`'s diff covers only
+  afterwards go to that session, or are ambiguous for several.
 - Queued publishes (`queue.go`) are bookmarks that are not pushed and have other open branches
   below them; the daemon's schedule reruns `git-gui publish --branch <branch>` once none of those
   is open. Cancelling abandons the branch's own commits with `--restore-descendants`, so the edits

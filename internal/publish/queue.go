@@ -58,11 +58,17 @@ func own(branch string, behind []string, trunk string) string {
 
 // Dequeue drops a queued publish; its edits stay in the checkout, uncommitted.
 func Dequeue(root, base, branch string) error {
+	c, err := Open(root)
+	if err != nil {
+		return err
+	}
 	trunk := trunkOf(base)
 	behind, _ := names(root, fmt.Sprintf("(::%s ~ ::%s ~ %s) & bookmarks()", bookmark(branch), trunk, bookmark(branch)))
-	if err := jjRun(root, "abandon", "--restore-descendants", own(branch, behind, trunk)); err != nil {
+	revset := own(branch, behind, trunk)
+	if err := c.returning(branch, revset, func() error { return jjRun(root, "abandon", "--restore-descendants", revset) }); err != nil {
 		return err
 	}
 	_ = gitRun(root, nil, "update-ref", "-d", publishedRefs+branch)
+	c.forgetPublishers(branch)
 	return nil
 }

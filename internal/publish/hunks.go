@@ -45,7 +45,9 @@ type ledger struct {
 	Windows []window           `json:"windows,omitempty"`
 	Files   map[string]*owners `json:"files,omitempty"`
 	Parked  map[string]string  `json:"parked,omitempty"` // the session whose hunks each park holds
-	as      map[string]string  // paths whose next change is given to a session, as unparking does
+	// The sessions whose hunks each branch's commits hold, for when its edits come back.
+	Branches map[string][]string `json:"branches,omitempty"`
+	as       map[string]string   // paths whose next change is given to a session, as unparking does
 }
 
 // window is a tool call running now.
@@ -895,4 +897,115 @@ func Claim(dir, session, path string, from, to int) (int, error) {
 		return nil
 	})
 	return taken, err
+}
+
+// published notes that the branch's commits hold the session's hunks.
+func (c Checkout) published(branch, session string) error {
+	return withLedger(c.Root, func(l *ledger) error {
+		if l.Branches == nil {
+			l.Branches = map[string][]string{}
+		}
+		if !slices.Contains(l.Branches[branch], session) {
+			l.Branches[branch] = append(l.Branches[branch], session)
+			slices.Sort(l.Branches[branch])
+		}
+		return nil
+	})
+}
+
+// returning runs op, which puts the edits of the branch's commits in revset back into the working
+// copy, and gives them to the session that published them: edits several sessions published are
+// ambiguous, and those of a branch published without one unowned. The files stay as they are and
+// the base loses the edits, so what comes back is what the working copy's diff covers only after.
+func (c Checkout) returning(branch, revset string, op func() error) error {
+	return withLedger(c.Root, func(l *ledger) error {
+		if err := l.record(c.Root, Event{}); err != nil {
+			return err
+		}
+		paths, err := files(c.Root, revset)
+		if err != nil || len(paths) == 0 {
+			return err
+		}
+		before, err := diffOf(c.Root, l.Commit, append([]string{"-r", l.Commit}, fileset(paths)...)...)
+		if err != nil {
+			return err
+		}
+		if err := op(); err != nil {
+			return err
+		}
+		if err := l.record(c.Root, Event{}); err != nil {
+			return err
+		}
+		after, err := diffOf(c.Root, l.Commit, append([]string{"-r", l.Commit}, fileset(paths)...)...)
+		if err != nil {
+			return err
+		}
+		who := ambiguous
+		switch sessions := l.Branches[branch]; {
+		case len(sessions) == 0:
+			return nil
+		case len(sessions) == 1:
+			who = sessions[0]
+		}
+		had := map[string]map[int]bool{} // what the working copy's diff covered before, by path
+		for _, d := range before {
+			had[d.Path] = covered(d)
+		}
+		for _, d := range after {
+			o := l.Files[d.Path]
+			if o == nil {
+				o = &owners{}
+			}
+			if o.Gaps == nil {
+				o.Gaps = map[int]string{}
+			}
+			if d.Binary && had[d.Path] == nil {
+				o.Binary = who
+			}
+			for at := range covered(d) {
+				switch {
+				case had[d.Path][at] || d.Binary:
+				case at < 0:
+					addOwner(o.Gaps, -at-1, who)
+				default:
+					for len(o.Lines) <= at {
+						o.Lines = append(o.Lines, "")
+					}
+					o.Lines[at] = who
+				}
+			}
+			if l.Files == nil {
+				l.Files = map[string]*owners{}
+			}
+			if !o.empty() {
+				l.Files[d.Path] = o
+			}
+		}
+		return nil
+	})
+}
+
+// covered lists the working-copy lines a path's diff changes, and as -g-1 the gaps g its
+// deletions are at.
+func covered(d fileDiff) map[int]bool {
+	out := map[int]bool{}
+	for _, h := range d.Hunks {
+		for i := h.NewStart; i < h.NewStart+h.NewLen; i++ {
+			out[i] = true
+		}
+		if h.NewLen == 0 {
+			out[-h.NewStart-1] = true
+		}
+	}
+	return out
+}
+
+// forgetPublishers drops what the ledger knows of branches that left the checkout.
+func (c Checkout) forgetPublishers(branches ...string) {
+	_ = withLedger(c.Root, func(l *ledger) error {
+		for _, b := range branches {
+			delete(l.Branches, b)
+		}
+		return nil
+	})
 }

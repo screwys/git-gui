@@ -382,6 +382,9 @@ func Publish(dir string, o Options) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
+		if len(moved) > 0 {
+			_ = c.published(branch, o.Session)
+		}
 		inCheckout = true
 		if exists(root, change+" & empty()") && o.Run == "" {
 			_ = jjRun(root, "abandon", change)

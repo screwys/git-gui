@@ -75,6 +75,7 @@ func (c Checkout) sync(base string) error {
 	for _, branch := range left {
 		_ = gitRun(root, nil, "update-ref", "-d", publishedRefs+branch)
 	}
+	c.forgetPublishers(left...)
 	if exists(root, bookmark(base)) {
 		_, _ = jjOut(root, "bookmark", "set", base, "-r", trunk, "--allow-backwards")
 	}
@@ -142,7 +143,7 @@ func (c Checkout) dropLeft(trunk, tag string) ([]string, error) {
 			if c.merged(slug, branch) {
 				err = c.dropMerged(chain, trunk, tag)
 			} else {
-				err = c.mutate(tag, "abandon", "--restore-descendants", chain)
+				err = c.returning(branch, chain, func() error { return c.mutate(tag, "abandon", "--restore-descendants", chain) })
 			}
 			if err != nil {
 				return left, err

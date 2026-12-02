@@ -184,3 +184,47 @@ func TestParkKeepsOwners(t *testing.T) {
 		t.Fatalf("b's hunks after unparking: %q", got)
 	}
 }
+
+// Edits of a branch that leaves the checkout unmerged come back as the publishing session's,
+// though another session's call runs the sync.
+func TestReturningEditsKeepTheirOwner(t *testing.T) {
+	s := newScratch(t)
+	s.edit("a", "", "1", "A", "3", "4", "5", "6", "7", "8", "9")
+	s.edit("b", "f", "1", "A", "3", "4", "5", "6", "7", "B", "9")
+	picks, err := s.c.pick("a", []string{"f"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := s.c.base()
+	change, err := newChange(s.root, "a's change", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.c.addParent(change); err != nil {
+		t.Fatal(err)
+	}
+	tool, cleanup, err := s.c.stage(picks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.run(append(append([]string{"squash", "--from", "@", "--into", change}, tool...), "f")...)
+	cleanup()
+	if err := s.c.published("topic", "a"); err != nil {
+		t.Fatal(err)
+	}
+	s.record(Event{})
+	s.record(Event{Session: "b", Call: "sync", Start: true})
+	if err := s.c.returning("topic", change, func() error {
+		_, err := jjOut(s.root, "abandon", "--restore-descendants", change)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.record(Event{Session: "b", Call: "sync", End: true})
+	if got := s.picked("a"); got != "1\nA\n3\n4\n5\n6\n7\n8\n9\n" {
+		t.Fatalf("a's hunks after the branch left: %q", got)
+	}
+	if got := s.picked("b"); got != "1\n2\n3\n4\n5\n6\n7\nB\n9\n" {
+		t.Fatalf("b's hunks after the branch left: %q", got)
+	}
+}
