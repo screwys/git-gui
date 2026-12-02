@@ -79,14 +79,16 @@ while testing against real repositories.
   `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Publish takes the
   session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
   ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session (the window)
-  paths go whole. `park` still moves whole paths.
+  paths go whole.
 - Queued publishes (`queue.go`) are bookmarks that are not pushed and have other open branches
   below them; the daemon's schedule reruns `git-gui publish --branch <branch>` once none of those
   is open. Cancelling abandons the branch's own commits with `--restore-descendants`, so the edits
   stay here.
-- `git-gui park NAME` (`park.go`) is a stash: it squashes the paths' edits from `@` into a change
-  on `@`'s parents under the bookmark `park/NAME`. `unpark` rebases that change onto `@`, rebases
-  it back when that conflicts, and otherwise squashes it into `@`. Both run jj quietly: its
+- `git-gui park NAME` (`park.go`) is a stash: it squashes the session's hunks of the paths (all of
+  its hunks without paths), picked as publish picks them, from `@` into a change on `@`'s parents
+  under the bookmark `park/NAME`, and names the session in the ledger's `parked`. `unpark` rebases
+  that change onto `@`, rebases it back when that conflicts, and otherwise squashes it into `@`,
+  holding the ledger so what comes back is that session's whoever unparks. Both run jj quietly: its
   conflict hints would send an agent to `jj new`.
 - `refs/git-gui/published/<branch>` keeps each branch's head. `sync` (`sync.go`) fetches, then
   takes out every branch whose bookmark is gone: a merged one by rebasing what was built on it

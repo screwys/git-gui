@@ -202,13 +202,26 @@ func Sync([]string) int {
 	return 0
 }
 
+const parkUsage = `Usage: git-gui park [--session ID] NAME [PATH...]
+
+Takes this Claude Code session's uncommitted hunks of the paths, or all of them without PATH, out
+of this checkout and keeps them as NAME until "git-gui unpark NAME" puts them back as the
+session's again. Other sessions' hunks stay; a path is refused as by git-gui publish. The session
+is $CLAUDE_CODE_SESSION_ID unless --session names it; without one, the paths' edits, or every
+uncommitted edit, are parked whole.
+`
+
 // Park is "git-gui park NAME [PATH...]": uncommitted edits set aside, like a stash.
 func Park(args []string) int {
+	session := os.Getenv(publish.SessionEnv)
+	if len(args) > 1 && args[0] == "--session" {
+		session, args = args[1], args[2:]
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		fmt.Println("Usage: git-gui park NAME [PATH...]\n\nTakes the paths' uncommitted edits, or all of them without PATH, out of this checkout and\nkeeps them as NAME until \"git-gui unpark NAME\" puts them back.")
+		fmt.Print(parkUsage)
 		return 2
 	}
-	if err := publish.Park(".", args[0], args[1:]); err != nil {
+	if err := publish.Park(".", args[0], session, args[1:]); err != nil {
 		fmt.Println(err)
 		return 1
 	}

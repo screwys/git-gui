@@ -44,6 +44,8 @@ type ledger struct {
 	Commit  string             `json:"commit"` // the working-copy commit at the last record
 	Windows []window           `json:"windows,omitempty"`
 	Files   map[string]*owners `json:"files,omitempty"`
+	Parked  map[string]string  `json:"parked,omitempty"` // the session whose hunks each park holds
+	as      map[string]string  // paths whose next change is given to a session, as unparking does
 }
 
 // window is a tool call running now.
@@ -288,6 +290,9 @@ func (l *ledger) update(root, commit string) error {
 // owner is who made a change to path: the one session whose open call names the file, else the
 // one session with a call open that may write any.
 func (l *ledger) owner(path string) string {
+	if who, ok := l.as[path]; ok {
+		return who
+	}
 	exact, any := map[string]bool{}, map[string]bool{}
 	for _, w := range l.Windows {
 		switch w.Path {
