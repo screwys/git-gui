@@ -417,11 +417,35 @@ func Status([]string) int {
 	case len(dirty) == 0:
 		fmt.Println("No uncommitted edits.")
 	case shared:
-		fmt.Printf("Uncommitted edits in %d files, other sessions' included. git-gui publish takes only this session's hunks of the paths it names.\n", len(dirty))
+		fmt.Printf("Uncommitted edits in %d files%s\n", len(dirty), writers(root))
 	default:
 		fmt.Printf("Uncommitted edits in this workspace: %d files.\n", len(dirty))
 	}
 	return 0
+}
+
+// writers ends the line counting the shared checkout's uncommitted edits with whose they are.
+func writers(root string) string {
+	edits, _ := publish.Owners(root)
+	session := os.Getenv(publish.SessionEnv)
+	var parts []string
+	for _, s := range edits.Sessions {
+		if s.ID == session {
+			parts = append([]string{fmt.Sprintf("this session's in %d", len(s.Paths))}, parts...)
+		} else {
+			parts = append(parts, fmt.Sprintf("session %q's in %d", s.Title, len(s.Paths)))
+		}
+	}
+	if n := len(edits.Unattributed); n > 0 {
+		parts = append(parts, fmt.Sprintf("unowned in %d (git-gui claim PATH takes them)", n))
+	}
+	switch {
+	case len(parts) == 0:
+		return "."
+	case len(parts) == 1 && len(edits.Sessions) == 1 && edits.Sessions[0].ID == session:
+		return ", all this session's."
+	}
+	return ": " + strings.Join(parts, ", ") + ". git-gui publish takes only this session's hunks of the paths it names."
 }
 
 func gitLine(root string, args ...string) string {
