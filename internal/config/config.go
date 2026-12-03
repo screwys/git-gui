@@ -48,7 +48,7 @@ func Defaults() Config {
 		NocblueRepoPath:     filepath.Join(projects, "nocblue"),
 		PublishGenerate:     "just generate",
 		PublishCheck:        "just lint",
-		PublishFullCheck:    "dbus-run-session -- just check",
+		PublishFullCheck:    "dbus-run-session -- just ci",
 		DefaultAutoMerge:    true,
 		WrapDiff:            true,
 		ProjectPaths:        []string{},
