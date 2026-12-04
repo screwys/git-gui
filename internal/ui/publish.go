@@ -640,7 +640,8 @@ func (t *PublishTab) showSessions(err error) {
 	slices.Sort(unattributed)
 	slices.Sort(hunks)
 	t.claimRow.SetVisible(len(unattributed) > 0)
-	t.claimLabel.SetText("Unattributed edits, held back from every publish: " + strings.Join(unattributed, ", "))
+	// The file list marks each of these files; the label only counts them, so it stays one line.
+	t.claimLabel.SetText(fmt.Sprintf("Unattributed edits in %d files, held back from every publish", len(unattributed)))
 	t.claimLabel.SetTooltipText(strings.Join(hunks, "\n"))
 	t.claimButton.SetSensitive(t.chosen != "")
 	if s := t.session(); s != nil {
