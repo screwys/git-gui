@@ -3,6 +3,7 @@ package publish
 import (
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,10 +13,9 @@ import (
 )
 
 // Cargo never deletes what it built, so a build directory keeps every version of every crate it
-// compiled. PruneBuilds deletes the crates no build has read for buildAge, as cargo-sweep --time
-// does: each build reads the .fingerprint folder of every crate it uses, and the crate's files
-// elsewhere carry the same hash. rustc names its incremental folders itself, so their own times
-// date them. The filesystem updates read times at most daily, hence days.
+// compiled. PruneBuilds deletes what no build has read for buildAge: each build reads the
+// fingerprint of every crate it uses, and rustc the incremental data it resumes from. The
+// filesystem updates read times at most daily, hence days.
 const buildAge = 3 * 24 * time.Hour
 
 // PruneBuilds prunes the build directories of the shared checkout at main, its session workspaces
@@ -30,81 +30,71 @@ func PruneBuilds(main string) {
 		dirs = append(dirs, WorkspacePath(c.Main, name))
 	}
 	for _, dir := range dirs {
-		// Profiles are target/<profile>, or target/<triple>/<profile> for a cross build.
-		near, _ := filepath.Glob(filepath.Join(dir, "target", "*", ".fingerprint"))
-		cross, _ := filepath.Glob(filepath.Join(dir, "target", "*", "*", ".fingerprint"))
-		for _, fingerprints := range append(near, cross...) {
-			pruneProfile(filepath.Dir(fingerprints))
-		}
-	}
-}
-
-// pruneProfile prunes one profile directory, unless a build holds it.
-func pruneProfile(profile string) {
-	lock, err := os.OpenFile(filepath.Join(profile, ".cargo-lock"), os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return
-	}
-	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return
-	}
-	stale := map[string]bool{}
-	fingerprints, _ := os.ReadDir(filepath.Join(profile, ".fingerprint"))
-	for _, e := range fingerprints {
-		if hash := cargoHash(e.Name()); hash != "" && unused(filepath.Join(profile, ".fingerprint", e.Name())) {
-			stale[hash] = true
-		}
-	}
-	// The fingerprint goes last, so an interrupted prune is finished the next day.
-	for _, dir := range []string{"build", "deps", "native", "", ".fingerprint"} {
-		entries, _ := os.ReadDir(filepath.Join(profile, dir))
-		for _, e := range entries {
-			if stale[cargoHash(e.Name())] {
-				_ = os.RemoveAll(filepath.Join(profile, dir, e.Name()))
+		// Cargo tags its build directories, such as target and android/build/rust.
+		for _, depth := range []string{"*", "*/*", "*/*/*"} {
+			tags, _ := filepath.Glob(filepath.Join(dir, depth, "CACHEDIR.TAG"))
+			for _, tag := range tags {
+				// Profiles are <profile>, or <triple>/<profile> for a cross build.
+				near, _ := filepath.Glob(filepath.Join(filepath.Dir(tag), "*", "build"))
+				cross, _ := filepath.Glob(filepath.Join(filepath.Dir(tag), "*", "*", "build"))
+				for _, build := range append(near, cross...) {
+					pruneProfile(filepath.Dir(build))
+				}
 			}
 		}
 	}
-	incremental, _ := os.ReadDir(filepath.Join(profile, "incremental"))
-	for _, e := range incremental {
-		if path := filepath.Join(profile, "incremental", e.Name()); e.IsDir() && unused(path) {
-			_ = os.RemoveAll(path)
+}
+
+// pruneProfile prunes one profile directory, unless a build holds it. A crate's builds are
+// build/<package>/<hash>, each with its fingerprint.
+func pruneProfile(profile string) {
+	for _, name := range []string{".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"} {
+		lock, err := os.OpenFile(filepath.Join(profile, name), os.O_RDWR, 0)
+		if err != nil {
+			continue
+		}
+		defer lock.Close()
+		if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return
+		}
+	}
+	units, _ := filepath.Glob(filepath.Join(profile, "build", "*", "*"))
+	for _, unit := range units {
+		read := filepath.Join(unit, "fingerprint")
+		if _, err := os.Stat(read); err != nil {
+			read = unit
+		}
+		if unused(read) {
+			_ = os.RemoveAll(unit)
+			_ = os.Remove(filepath.Dir(unit)) // the package, once its last build went
+		}
+	}
+	incremental, _ := filepath.Glob(filepath.Join(profile, "incremental", "*"))
+	for _, crate := range incremental {
+		if unused(crate) {
+			_ = os.RemoveAll(crate)
 		}
 	}
 }
 
-// cargoHash is the 16-digit hash cargo puts in a build file's name, or "".
-func cargoHash(name string) string {
-	name, _, _ = strings.Cut(name, ".")
-	i := strings.LastIndexByte(name, '-')
-	if i < 0 || len(name)-i-1 != 16 {
-		return ""
-	}
-	hash := name[i+1:]
-	if strings.Trim(hash, "0123456789abcdef") != "" {
-		return ""
-	}
-	return hash
-}
-
-// unused reports whether nothing in dir was read or written for buildAge.
+// unused reports whether no file under dir was read or written, and no folder under it changed,
+// for buildAge. Listing a folder, as a disk usage tool does, counts as neither.
 func unused(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
 	cutoff := time.Now().Add(-buildAge).Unix()
-	for _, e := range entries {
+	return filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		info, err := e.Info()
 		if err != nil {
-			return false
+			return err
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Atim.Sec > cutoff || st.Mtim.Sec > cutoff {
-			return false
+		if !ok || st.Mtim.Sec > cutoff || !e.IsDir() && st.Atim.Sec > cutoff {
+			return fs.ErrExist
 		}
-	}
-	return true
+		return nil
+	}) == nil
 }
 
 // jj keeps every operation, about 100 KB each, and the hooks add one per editing tool call.
