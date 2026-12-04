@@ -63,7 +63,8 @@ For Claude Code sessions sharing a jj checkout, add the hooks that record who wr
 "hooks": {
   "PreToolUse": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}],
   "PostToolUse": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}],
-  "PostToolUseFailure": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}]
+  "PostToolUseFailure": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}],
+  "PermissionDenied": [{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "git-gui record"}]}]
 }
 ```
 

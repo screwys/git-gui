@@ -253,9 +253,10 @@ func Unpark(args []string) int {
 	return 0
 }
 
-// Record is "git-gui record", run by Claude Code's PreToolUse, PostToolUse and
-// PostToolUseFailure hooks of the tools that write: it notes in the workspace's ledger which
-// session wrote what. A hook must not stop the tool, so it always succeeds.
+// Record is "git-gui record", run by Claude Code's PreToolUse, PostToolUse, PostToolUseFailure and
+// PermissionDenied hooks of the tools that write: it notes in the workspace's ledger which session
+// wrote what. A call auto mode denies ends with PermissionDenied alone. A hook must not stop the
+// tool, so it always succeeds.
 func Record([]string) int {
 	var event struct {
 		SessionID      string `json:"session_id"`
@@ -283,7 +284,7 @@ func Record([]string) int {
 		dir = filepath.Dir(file)
 	}
 	e := publish.Event{Session: event.SessionID, Call: event.ToolUseID, Transcript: event.TranscriptPath,
-		Start: event.HookEventName == "PreToolUse", End: strings.HasPrefix(event.HookEventName, "PostToolUse")}
+		Start: event.HookEventName == "PreToolUse", End: strings.HasPrefix(event.HookEventName, "PostToolUse") || event.HookEventName == "PermissionDenied"}
 	if root := publish.WorkspaceRoot(dir); file != "" && root != "" {
 		rel, _ := filepath.Rel(root, file)
 		e.Path = filepath.ToSlash(rel)

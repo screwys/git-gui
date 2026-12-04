@@ -72,10 +72,11 @@ while testing against real repositories.
   fetched into `refs/remotes/pull/N`, which also marks the PR adopted) and restores the files from
   `@` the same way, whole but for other sessions' hunks. Pushes go through `jj git push`, which signs; a fork's goes to its URL with
   `git push` after `jj sign`.
-- Hunk ownership (`hunks.go`): Claude Code's PreToolUse, PostToolUse and PostToolUseFailure hooks
-  for Edit, Write, NotebookEdit and Bash (in `~/.claude/settings.json`) run `git-gui record`. Each
-  record snapshots (after a call as `operation.username=<session>`), moves the line owners of
-  `$XDG_STATE_HOME/git-gui/hunks/<workspace>.json` through the diff since the last record, giving
+- Hunk ownership (`hunks.go`): Claude Code's PreToolUse, PostToolUse, PostToolUseFailure and
+  PermissionDenied hooks for Edit, Write, NotebookEdit and Bash (in `~/.claude/settings.json`) run
+  `git-gui record`. Each record snapshots (after a call as `operation.username=<session>`), moves
+  the line owners of `$XDG_STATE_HOME/git-gui/hunks/<workspace>.json` through the diff since the
+  last record, giving
   it to the one session with a call open (one naming the file wins over Bash), `*` for several and
   `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Claude Code gives a
   continued conversation a new session ID and lists the old ones in its transcript's
