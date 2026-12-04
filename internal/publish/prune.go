@@ -30,9 +30,10 @@ func PruneBuilds(main string) {
 		dirs = append(dirs, WorkspacePath(c.Main, name))
 	}
 	for _, dir := range dirs {
-		// Cargo tags its build directories, such as target and android/build/rust.
+		// Cargo keeps .rustc_info.json in its build directories, such as target and
+		// android/build/rust.
 		for _, depth := range []string{"*", "*/*", "*/*/*"} {
-			tags, _ := filepath.Glob(filepath.Join(dir, depth, "CACHEDIR.TAG"))
+			tags, _ := filepath.Glob(filepath.Join(dir, depth, ".rustc_info.json"))
 			for _, tag := range tags {
 				// Profiles are <profile>, or <triple>/<profile> for a cross build.
 				near, _ := filepath.Glob(filepath.Join(filepath.Dir(tag), "*", "build"))
