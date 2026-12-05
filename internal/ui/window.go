@@ -65,7 +65,6 @@ func newWindow(app *adw.Application) *Window {
 	w := &Window{ApplicationWindow: adw.NewApplicationWindow(&app.Application), buttons: map[string]*gtk.Button{}}
 	w.SetTitle("Git GUI")
 	w.SetDefaultSize(1200, 780)
-	w.SetSizeRequest(880, 560)
 
 	header := adw.NewHeaderBar()
 	w.title = adw.NewWindowTitle("Git GUI", "")
@@ -120,8 +119,16 @@ func newWindow(app *adw.Application) *Window {
 
 	toolbar := adw.NewToolbarView()
 	toolbar.AddTopBar(header)
-	toolbar.SetContent(w.notebook)
+	// The window's size is the user's: content wider or taller than it scrolls, so a long
+	// label or a new tab never grows the window or keeps it from shrinking.
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetChild(w.notebook)
+	toolbar.SetContent(scroll)
 	w.SetContent(toolbar)
+	// Each project shows only some of the header's buttons; the window's narrowest width is the
+	// header with all of them, so switching projects never changes it.
+	minWidth, _, _, _ := header.Measure(gtk.OrientationHorizontal, -1)
+	w.SetSizeRequest(minWidth, -1)
 
 	w.buildProjects()
 	w.notebook.ConnectSwitchPage(func(_ gtk.Widgetter, page uint) {

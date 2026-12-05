@@ -48,7 +48,7 @@ func NewShellTerminal(repo string) *Terminal { return newTerminal(repo, commands
 
 func newTerminal(repo, shellKey string) *Terminal {
 	t := &Terminal{Root: gtk.NewNotebook(), shell: NewRunner(repo, shellKey, ""), shellOut: newConsole()}
-	// Run pages add tabs; scrolling keeps them from widening the window.
+	// Run pages add tabs; scrolling keeps them from widening the terminal.
 	t.Root.SetScrollable(true)
 	t.Root.AppendPage(t.shellPage(), gtk.NewLabel("Terminal"))
 	s := t.shell
