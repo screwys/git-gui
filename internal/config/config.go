@@ -18,6 +18,7 @@ type Config struct {
 	PublishCheck        string              `json:"publish_check"`      // run before pushing, with the base ref as last argument
 	PublishFullCheck    string              `json:"publish_full_check"` // run instead with --full
 	DefaultAutoMerge    bool                `json:"default_auto_merge"`
+	BuildCacheLimitGB   int                 `json:"build_cache_limit_gb"` // a repository's build directories together
 	WrapDiff            bool                `json:"wrap_diff"`
 	ProjectPaths        []string            `json:"project_paths"`
 	PackageSources      map[string][]Source `json:"package_sources"`
@@ -50,6 +51,7 @@ func Defaults() Config {
 		PublishCheck:        "just lint",
 		PublishFullCheck:    "dbus-run-session -- just ci",
 		DefaultAutoMerge:    true,
+		BuildCacheLimitGB:   150,
 		WrapDiff:            true,
 		ProjectPaths:        []string{},
 		PackageSources:      map[string][]Source{},

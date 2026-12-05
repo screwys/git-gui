@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -13,14 +14,25 @@ import (
 )
 
 // Cargo never deletes what it built, so a build directory keeps every version of every crate it
-// compiled. PruneBuilds deletes what no build has read for buildAge: each build reads the
-// fingerprint of every crate it uses, and rustc the incremental data it resumes from. The
-// filesystem updates read times at most daily, hence days.
+// compiled, and each different set of packages built resolves features differently and compiles
+// much of the tree again. PruneBuilds deletes what no build has used for buildAge, then, while a
+// repository's build directories together exceed the limit, what was used longest ago. Each build
+// reads the fingerprint of every crate it uses, and rustc the incremental data it resumes from;
+// the filesystem updates read times at most daily, so the age is in days and the limit decides
+// within a day by when a crate was built.
 const buildAge = 3 * 24 * time.Hour
 
+// cached is one crate build, build/<package>/<hash> with its fingerprint, or one crate's
+// incremental data.
+type cached struct {
+	path, profile string
+	used          time.Time
+	size          int64
+}
+
 // PruneBuilds prunes the build directories of the shared checkout at main, its session workspaces
-// and its publish workspace.
-func PruneBuilds(main string) {
+// and its publish workspace, keeping them under limit bytes together.
+func PruneBuilds(main string, limit int64) {
 	c, err := Open(main)
 	if err != nil {
 		return
@@ -29,6 +41,9 @@ func PruneBuilds(main string) {
 	for _, name := range Workspaces(c.Main) {
 		dirs = append(dirs, WorkspacePath(c.Main, name))
 	}
+	var all []cached
+	var total int64
+	cutoff := time.Now().Add(-buildAge)
 	for _, dir := range dirs {
 		// Cargo keeps .rustc_info.json in its build directories, such as target and
 		// android/build/rust.
@@ -39,16 +54,60 @@ func PruneBuilds(main string) {
 				near, _ := filepath.Glob(filepath.Join(filepath.Dir(tag), "*", "build"))
 				cross, _ := filepath.Glob(filepath.Join(filepath.Dir(tag), "*", "*", "build"))
 				for _, build := range append(near, cross...) {
-					pruneProfile(filepath.Dir(build))
+					for _, item := range contents(filepath.Dir(build)) {
+						if item.used.Before(cutoff) {
+							evict(item.profile, []cached{item})
+							continue
+						}
+						all = append(all, item)
+						total += item.size
+					}
 				}
 			}
 		}
 	}
+	if total <= limit {
+		return
+	}
+	slices.SortFunc(all, func(a, b cached) int { return a.used.Compare(b.used) })
+	var chosen []cached
+	for _, item := range all {
+		if total <= limit {
+			break
+		}
+		chosen = append(chosen, item)
+		total -= item.size
+	}
+	byProfile := map[string][]cached{}
+	for _, item := range chosen {
+		byProfile[item.profile] = append(byProfile[item.profile], item)
+	}
+	for profile, items := range byProfile {
+		evict(profile, items)
+	}
 }
 
-// pruneProfile prunes one profile directory, unless a build holds it. A crate's builds are
-// build/<package>/<hash>, each with its fingerprint.
-func pruneProfile(profile string) {
+// contents lists a profile directory's crate builds and incremental data.
+func contents(profile string) []cached {
+	var out []cached
+	units, _ := filepath.Glob(filepath.Join(profile, "build", "*", "*"))
+	for _, unit := range units {
+		read := filepath.Join(unit, "fingerprint")
+		if _, err := os.Stat(read); err != nil {
+			read = unit
+		}
+		out = append(out, cached{unit, profile, lastUse(read), sizeOf(unit)})
+	}
+	incremental, _ := filepath.Glob(filepath.Join(profile, "incremental", "*"))
+	for _, crate := range incremental {
+		out = append(out, cached{crate, profile, lastUse(crate), sizeOf(crate)})
+	}
+	return out
+}
+
+// evict deletes items of one profile directory, unless a build holds it or used one since it was
+// listed.
+func evict(profile string, items []cached) {
 	for _, name := range []string{".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"} {
 		lock, err := os.OpenFile(filepath.Join(profile, name), os.O_RDWR, 0)
 		if err != nil {
@@ -59,43 +118,54 @@ func pruneProfile(profile string) {
 			return
 		}
 	}
-	units, _ := filepath.Glob(filepath.Join(profile, "build", "*", "*"))
-	for _, unit := range units {
-		read := filepath.Join(unit, "fingerprint")
+	for _, item := range items {
+		read := filepath.Join(item.path, "fingerprint")
 		if _, err := os.Stat(read); err != nil {
-			read = unit
+			read = item.path
 		}
-		if unused(read) {
-			_ = os.RemoveAll(unit)
-			_ = os.Remove(filepath.Dir(unit)) // the package, once its last build went
+		if lastUse(read).After(item.used) {
+			continue
 		}
-	}
-	incremental, _ := filepath.Glob(filepath.Join(profile, "incremental", "*"))
-	for _, crate := range incremental {
-		if unused(crate) {
-			_ = os.RemoveAll(crate)
-		}
+		_ = os.RemoveAll(item.path)
+		_ = os.Remove(filepath.Dir(item.path)) // a crate's package folder, once its last build went
 	}
 }
 
-// unused reports whether no file under dir was read or written, and no folder under it changed,
-// for buildAge. Listing a folder, as a disk usage tool does, counts as neither.
-func unused(dir string) bool {
-	cutoff := time.Now().Add(-buildAge).Unix()
-	return filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
+// lastUse is when a file under dir was last read or written, or a folder under it changed.
+// Listing a folder, as a disk usage tool does, counts as neither.
+func lastUse(dir string) time.Time {
+	var last int64
+	_ = filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			return nil
 		}
 		info, err := e.Info()
 		if err != nil {
-			return err
+			return nil
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Mtim.Sec > cutoff || !e.IsDir() && st.Atim.Sec > cutoff {
-			return fs.ErrExist
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			last = max(last, st.Mtim.Sec)
+			if !e.IsDir() {
+				last = max(last, st.Atim.Sec)
+			}
 		}
 		return nil
-	}) == nil
+	})
+	return time.Unix(last, 0)
+}
+
+// sizeOf is the bytes of the files under dir.
+func sizeOf(dir string) int64 {
+	var size int64
+	_ = filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			if info, err := e.Info(); err == nil {
+				size += info.Size()
+			}
+		}
+		return nil
+	})
+	return size
 }
 
 // jj keeps every operation, about 100 KB each, and the hooks add one per editing tool call.

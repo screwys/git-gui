@@ -28,9 +28,10 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
   uncommitted. Hunks it can't attribute are refused by name until `git-gui claim` takes them. The
   window's publish tab names the session that wrote each file and publishes the session you pick,
   its hunks only; **Give to** hands it the unattributed ones.
-- Once a day git-gui-daemon prunes the build directories of the checkout, its session workspaces
-  and its publish workspace: crates no build has used for three days go, the rest stays. jj's
-  operation log keeps a week.
+- Every six hours git-gui-daemon prunes the build directories of the checkout, its session
+  workspaces and its publish workspace: crates no build has used for three days go, and while
+  they together pass `build_cache_limit_gb` in the config (150 by default), the crates used longest
+  ago go too. jj's operation log keeps a week.
 - A contributor's PR lands the same way: `git-gui publish --pr NUMBER` commits your rework onto
   their branch, fork included, so their PR is the one that merges.
 - Your open PRs, and the PRs of others you published onto, are watched: a PR that falls behind its base while auto-merge waits gets updated,

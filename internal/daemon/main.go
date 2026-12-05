@@ -18,8 +18,10 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/screwys/git-gui/internal/config"
 	"github.com/screwys/git-gui/internal/publish"
 )
 
@@ -86,7 +88,9 @@ type daemon struct {
 	syncError map[string]string
 	updates   map[string]*branchUpdate // by PR key; only watchPRs uses it
 	wake      chan struct{}
-	pruned    time.Time // when the checkouts' build directories were last pruned
+	pruned    time.Time   // when jj's operation logs were last pruned
+	built     time.Time   // when the build directories were last pruned
+	pruning   atomic.Bool // a build prune is running
 }
 
 func (d *daemon) pass(ctx context.Context) error {
@@ -99,17 +103,29 @@ func (d *daemon) pass(ctx context.Context) error {
 			_ = publish.Record(publish.WorkspacePath(checkout, name), publish.Event{})
 		}
 	}
-	// Once a day the build directories lose what no build has used for days, and jj's operation
-	// log the operations older than a week, once no publish or tool call runs.
+	var checkouts []string
+	for _, checkout := range d.checkouts {
+		checkouts = append(checkouts, checkout)
+	}
+	// Every six hours the build directories lose what no build has used for days and, over the
+	// limit, what was used longest ago. A pass reads only file metadata, about a second per 200 GB;
+	// a day of builds can add about 100 GB.
+	if time.Since(d.built) > 6*time.Hour && d.pruning.CompareAndSwap(false, true) {
+		d.built = time.Now()
+		limit := int64(config.Load().BuildCacheLimitGB) << 30
+		go func() {
+			defer d.pruning.Store(false)
+			for _, checkout := range checkouts {
+				publish.PruneBuilds(checkout, limit)
+			}
+		}()
+	}
+	// Once a day jj's operation log loses the operations older than a week, once no publish or
+	// tool call runs.
 	if time.Since(d.pruned) > 24*time.Hour {
 		d.pruned = time.Now()
-		var checkouts []string
-		for _, checkout := range d.checkouts {
-			checkouts = append(checkouts, checkout)
-		}
 		go func() {
 			for _, checkout := range checkouts {
-				publish.PruneBuilds(checkout)
 				for try := 0; try < 120 && !publish.PruneOperations(checkout); try++ {
 					time.Sleep(time.Minute)
 				}
