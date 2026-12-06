@@ -55,17 +55,6 @@ func ancestors(root, name, trunk string) ([]string, error) {
 	return names(root, fmt.Sprintf("(::%s ~ ::%s ~ %s) & bookmarks()", bookmark(name), trunk, bookmark(name)))
 }
 
-// Queue lists the checkout's queued publishes by branch.
-func Queue(root, base string) map[string]Branch {
-	queue := map[string]Branch{}
-	for _, b := range Branches(root, base) {
-		if b.Queued() {
-			queue[b.Name] = b
-		}
-	}
-	return queue
-}
-
 // own is the revset of a branch's commits above the branches it builds on.
 func own(branch string, behind []string, trunk string) string {
 	below := []string{"none()"}

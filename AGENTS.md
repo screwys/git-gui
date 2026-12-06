@@ -93,8 +93,8 @@ while testing against real repositories.
   (`returning`), the files stay and the base loses them, so the lines `@`'s diff covers only
   afterwards go to that session, or are ambiguous for several.
 - Queued publishes (`queue.go`) are bookmarks that are not pushed and have other open branches
-  below them; the daemon's schedule reruns `git-gui publish --branch <branch>` once none of those
-  is open. Cancelling abandons the branch's own commits with `--restore-descendants`, so the edits
+  below them; the daemon's schedule reruns `git-gui publish --branch <branch>` once each of those
+  is pushed and GitHub lists none of their PRs open. Cancelling abandons the branch's own commits with `--restore-descendants`, so the edits
   stay here.
 - `git-gui park NAME` (`park.go`) is a stash: it squashes the session's hunks of the paths (all of
   its hunks without paths), picked as publish picks them, from `@` into a change on `@`'s parents
