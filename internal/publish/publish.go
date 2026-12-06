@@ -450,11 +450,7 @@ func Publish(dir string, o Options) (Result, error) {
 	result := Result{Branch: branch, Worktree: work}
 
 	// Work on top of other open branches waits for them to merge; the checks run now.
-	below, err := names(root, fmt.Sprintf("(::%s ~ ::%s ~ %s) & bookmarks()", change, trunk, change))
-	if err != nil {
-		return result, err
-	}
-	if len(below) > 0 {
+	if behind := below(root, branch, trunk); len(behind) > 0 {
 		checkBase := "origin/" + o.Base
 		if heads, _ := commitID(root, fmt.Sprintf("heads(::%s & bookmarks() ~ %s)", change, change)); !strings.Contains(heads, "\n") && heads != "" {
 			checkBase = heads
@@ -462,7 +458,7 @@ func Publish(dir string, o Options) (Result, error) {
 		if err := runChecks(work, checkBase, o); err != nil {
 			return result, err
 		}
-		return queued(branch, below), nil
+		return queued(branch, behind), nil
 	}
 
 	// Commits only GitHub has are someone else's, unless jj here rewrote or abandoned them, as sync

@@ -30,10 +30,29 @@ func Branches(root, base string) []Branch {
 
 // branchOf describes the branch name: the branches it builds on and the files of its own commits.
 func branchOf(root, name, trunk string) Branch {
-	behind, _ := names(root, fmt.Sprintf("(::%s ~ ::%s ~ %s) & bookmarks()", bookmark(name), trunk, bookmark(name)))
+	behind := below(root, name, trunk)
 	changed, _ := files(root, own(name, behind, trunk))
 	pushed := forkNumber(name) != 0 || exists(root, remote(name, "origin"))
 	return Branch{Name: name, Behind: behind, Files: changed, Pushed: pushed}
+}
+
+// below lists the open branches name builds on: those whose bookmark it descends from, and those
+// whose own commits it holds, as it does once such a branch moved on past the commit it was built on.
+func below(root, name, trunk string) []string {
+	out, _ := ancestors(root, name, trunk)
+	others, _ := names(root, fmt.Sprintf("((%s..@) & bookmarks()) ~ ::%s ~ %s::", trunk, bookmark(name), bookmark(name)))
+	for _, other := range others {
+		theirs, _ := ancestors(root, other, trunk)
+		if exists(root, fmt.Sprintf("roots(%s) & ::%s", own(other, theirs, trunk), bookmark(name))) {
+			out = append(out, other)
+		}
+	}
+	return out
+}
+
+// ancestors lists the open branches whose bookmark name descends from.
+func ancestors(root, name, trunk string) ([]string, error) {
+	return names(root, fmt.Sprintf("(::%s ~ ::%s ~ %s) & bookmarks()", bookmark(name), trunk, bookmark(name)))
 }
 
 // Queue lists the checkout's queued publishes by branch.
@@ -63,8 +82,7 @@ func Dequeue(root, base, branch string) error {
 		return err
 	}
 	trunk := trunkOf(base)
-	behind, _ := names(root, fmt.Sprintf("(::%s ~ ::%s ~ %s) & bookmarks()", bookmark(branch), trunk, bookmark(branch)))
-	revset := own(branch, behind, trunk)
+	revset := own(branch, below(root, branch, trunk), trunk)
 	if err := c.returning(branch, revset, func() error { return jjRun(root, "abandon", "--restore-descendants", revset) }); err != nil {
 		return err
 	}
