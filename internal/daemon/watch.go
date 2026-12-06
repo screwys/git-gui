@@ -267,8 +267,9 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 			update = nil
 		}
 		ownMerge := update != nil && update.head == node.HeadRefOid
-		// Checks that were running or failing have all passed.
-		if was := before[pr.key()]; (was == "failing" || was == "running" && !ownMerge) && slices.Contains([]string{"passing", "behind", "updating"}, pr.Status) {
+		// Checks that were running or failing have all passed. Behind and updating say nothing of
+		// checks still running.
+		if was := before[pr.key()]; (was == "failing" || was == "running" && !ownMerge) && !running && slices.Contains([]string{"passing", "behind", "updating"}, pr.Status) {
 			notices = append(notices, [3]string{"normal", fmt.Sprintf("#%d: checks passed", pr.Number), pr.Title})
 		}
 		prs = append(prs, pr)
