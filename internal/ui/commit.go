@@ -35,7 +35,6 @@ func NewCommitTab(repo string) *CommitTab {
 
 	message := group("Commit Message")
 	t.summary = gtk.NewEntry()
-	t.summary.SetPlaceholderText("e.g. feed: add interactive media cards")
 	t.body = gtk.NewTextView()
 	t.body.SetWrapMode(gtk.WrapWordChar)
 	bodyScroll := gtk.NewScrolledWindow()
@@ -81,6 +80,8 @@ func NewCommitTab(repo string) *CommitTab {
 	t.files.OnView = func(paths []string) { t.showFiles(paths) }
 	t.files.OnChecked = t.updateButton
 	t.files.Button.ConnectClicked(t.run)
+	// Enter in Summary opens the confirmation, whose default response a second Enter picks.
+	t.summary.ConnectActivate(t.run)
 	t.push.ConnectToggled(t.updateButton)
 	t.amend.ConnectToggled(func() {
 		if t.amend.Active() && t.summary.Text() == "" {
@@ -186,6 +187,40 @@ func (t *CommitTab) updateButton() {
 	}
 	t.files.Button.SetLabel(label)
 	t.files.Button.SetSensitive(!t.term.Runner.Running())
+	t.summary.SetPlaceholderText(defaultSummary(pick(t.working, t.files.Checked())))
+}
+
+// defaultSummary is the subject used when Summary is left empty, worded as GitHub words its
+// own: "Update main.go", "Create a.go and b.go", "Update a.go, b.go and 3 more files".
+func defaultSummary(files []git.File) string {
+	if len(files) == 0 {
+		return ""
+	}
+	verbs := map[string]string{"A": "Create", "U": "Create", "D": "Delete", "R": "Rename"}
+	verb := verbs[files[0].Status]
+	for _, f := range files {
+		if verbs[f.Status] != verb {
+			verb = ""
+		}
+	}
+	if verb == "" {
+		verb = "Update"
+	}
+	if len(files) == 1 && verb == "Rename" {
+		return "Rename " + filepath.Base(files[0].OldPath) + " to " + filepath.Base(files[0].Path)
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, filepath.Base(f.Path))
+	}
+	switch {
+	case len(names) == 1:
+		return verb + " " + names[0]
+	case len(names) <= 3:
+		return verb + " " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+	default:
+		return fmt.Sprintf("%s %s and %d more files", verb, strings.Join(names[:2], ", "), len(names)-2)
+	}
 }
 
 func (t *CommitTab) run() {
@@ -200,8 +235,7 @@ func (t *CommitTab) run() {
 	description := strings.TrimSpace(buffer.Text(buffer.StartIter(), buffer.EndIter(), false))
 	amend, push := t.amend.Active(), t.push.Active()
 	if len(checked) > 0 && summary == "" && !amend {
-		alert(parent, "Missing Summary", "Please enter a commit summary or title.")
-		return
+		summary = defaultSummary(pick(t.working, checked))
 	}
 	if len(checked) == 0 && !amend && (len(t.working) > 0 || !push) {
 		alert(parent, "No Files Selected", "Please select at least one file to commit.")
