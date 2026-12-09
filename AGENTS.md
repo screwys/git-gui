@@ -3,6 +3,8 @@
 - Work directly on `main`; do not create a branch unless the user asks for one.
 - After making edits, run the relevant checks, commit the changes, and push them to `origin/main`.
 - If `origin/main` advanced, fetch and rebase before pushing. 
+- Commit and push any change in the tree, including other sessions' edits; never leave uncommitted
+  files behind.
 - Write scoped subjects, `area: description`, where the area is the part of the code that changed (`daemon:`,
   `ui/publish:`, `packages:`).
 - The repository is public. Keep the README user-facing and put implementation notes here.
