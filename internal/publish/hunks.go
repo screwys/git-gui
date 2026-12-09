@@ -62,23 +62,33 @@ type seen struct {
 }
 
 // heir is the session whose hunks an owner's are now: the one that continues it under a new ID,
-// unless the old ID went on working after the new one started, as a fork beside it does.
+// unless the old ID went on working after the new one started, as a fork beside it does. A
+// session the continuation starts carries its history too: the first to start continues, and
+// the ones that started while it worked do not.
 func (l *ledger) heir(s string) string {
 	for range 8 {
-		next, found := "", 0
+		var next *seen
+		heir := ""
 		for id, d := range l.Sessions {
 			if id == s || !slices.Contains(d.From, s) {
 				continue
 			}
-			if old := l.Sessions[s]; old == nil || old.Last <= d.First {
-				next = id
-				found++
+			if old := l.Sessions[s]; old != nil && old.Last > d.First {
+				continue
+			}
+			if next == nil || d.First < next.First {
+				heir, next = id, d
 			}
 		}
-		if found != 1 {
+		if next == nil {
 			return s
 		}
-		s = next
+		for id, d := range l.Sessions {
+			if id != s && id != heir && slices.Contains(d.From, s) && d.First >= next.Last {
+				return s
+			}
+		}
+		s = heir
 	}
 	return s
 }
