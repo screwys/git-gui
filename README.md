@@ -38,6 +38,8 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
 - Your open PRs, and the PRs of others you published onto, are watched: auto-merge puts a PR in the
   base's merge queue, and you get notifications for failed checks, failed merge queue runs, conflicts, passing checks, merges, release workflow
   results and finished commands.
+- `git-gui admin-merge NUMBER` lands a PR now, past its checks and the merge queue, for when a
+  runner is down: it takes the PR out of the queue if it is in it, then merges it as an administrator.
 - `git-gui wait-push` follows the checks of a commit pushed straight to a branch: it notifies you
   and exits once they fail or pass.
 

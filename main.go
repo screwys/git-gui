@@ -38,6 +38,8 @@ func main() {
 			os.Exit(daemon.Supervise(os.Args[2]))
 		case "push":
 			os.Exit(tasks.Push(os.Args[2:]))
+		case "admin-merge":
+			os.Exit(tasks.AdminMerge(os.Args[2:]))
 		case "wait-pr":
 			os.Exit(tasks.WaitPR(os.Args[2:]))
 		case "wait-push":

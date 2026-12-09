@@ -161,6 +161,8 @@ while testing against real repositories.
   with a `mergeQueueEntry` is `merging`; its entry's head commit carries the queue's checks. A
   `RemovedFromMergeQueueEvent` at the PR's head, not `manual`, with no newer auto-merge request, makes it
   `failing` with the event's reason.
+- `git-gui admin-merge N` (`tasks/adminmerge.go`) dequeues a queued PR (`dequeuePullRequest`; gh
+  refuses `--admin` on one in the queue and cannot dequeue) and runs `gh pr merge --admin --merge`.
 - `git-gui wait-push`, which agents run in the background after pushing straight to a branch
   (nocblue), sends `follow_push`; the daemon queries that commit's checks every pass (10 s) in a
   second query until they finish, keeps it in `pushes[]` (one per repo and branch, a newer push
