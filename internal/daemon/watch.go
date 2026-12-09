@@ -231,13 +231,14 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 			pr.Checks, pr.Failed, running = commit.Commit.StatusCheckRollup.read()
 		}
 		// The merge queue tests the PR on top of the base and the PRs ahead of it, and drops it when
-		// that fails; it is failing until a push or a new auto-merge request puts it back.
+		// that fails; it is failing until a push or a new auto-merge request puts it back. Taking it
+		// out by hand (reason "manual") is no failure.
 		var queueFailed []string
 		if entry := node.MergeQueueEntry; entry != nil && entry.HeadCommit != nil {
 			_, queueFailed, _ = entry.HeadCommit.StatusCheckRollup.read()
 		}
 		for _, removed := range node.TimelineItems.Nodes {
-			if node.MergeQueueEntry == nil && removed.BeforeCommit != nil && removed.BeforeCommit.Oid == node.HeadRefOid &&
+			if node.MergeQueueEntry == nil && removed.Reason != "manual" && removed.BeforeCommit != nil && removed.BeforeCommit.Oid == node.HeadRefOid &&
 				(node.AutoMergeRequest == nil || node.AutoMergeRequest.EnabledAt < removed.CreatedAt) {
 				queueFailed = append(queueFailed, "removed from the merge queue: "+removed.Reason)
 			}

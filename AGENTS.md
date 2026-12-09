@@ -159,7 +159,7 @@ while testing against real repositories.
 - Rufin's master requires a merge queue (merge commits); `gh pr merge --auto` puts a PR in it once
   its checks pass, and the queue tests it on the latest base, so nothing updates branches. A PR
   with a `mergeQueueEntry` is `merging`; its entry's head commit carries the queue's checks. A
-  `RemovedFromMergeQueueEvent` at the PR's head, with no newer auto-merge request, makes it
+  `RemovedFromMergeQueueEvent` at the PR's head, not `manual`, with no newer auto-merge request, makes it
   `failing` with the event's reason.
 - `git-gui wait-push`, which agents run in the background after pushing straight to a branch
   (nocblue), sends `follow_push`; the daemon queries that commit's checks every pass (10 s) in a
