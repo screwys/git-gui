@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
@@ -123,7 +124,8 @@ func NewPublishTab(repo string) *PublishTab {
 	t.claimLabel.SetXAlign(0)
 	t.claimLabel.SetWrap(true)
 	t.claimLabel.SetHExpand(true)
-	t.claimButton = gtk.NewButtonWithLabel("Give to Session")
+	t.claimButton = gtk.NewButtonWithLabel("Take Edits…")
+	t.claimButton.SetTooltipText("Give the picked session edits other sessions or none wrote, so its publish takes them")
 	t.claimButton.SetHAlign(gtk.AlignStart)
 	t.claimButton.ConnectClicked(t.claim)
 	t.claimRow = gtk.NewBox(gtk.OrientationVertical, 4)
@@ -596,7 +598,7 @@ func (t *PublishTab) RefreshFiles() {
 }
 
 // showSessions lists the sessions that wrote uncommitted edits, keeping the picked one, notes
-// each row with who wrote it and offers the hunks no single session wrote to the picked one.
+// each row with who wrote it and offers the picked one the edits it did not write.
 func (t *PublishTab) showSessions(err error) {
 	labels := []string{}
 	index := 0
@@ -627,25 +629,47 @@ func (t *PublishTab) showSessions(err error) {
 			notes[p] = append(notes[p], s.Title)
 		}
 	}
-	var unattributed, hunks []string
-	for p, names := range t.owners.Unattributed {
+	var unattributed []string
+	for p := range t.owners.Unattributed {
 		notes[p] = append(notes[p], "unattributed")
 		unattributed = append(unattributed, p)
-		hunks = append(hunks, names...)
 	}
 	t.files.Notes = map[string]string{}
 	for p, who := range notes {
 		t.files.Notes[p] = strings.Join(who, ", ")
 	}
 	slices.Sort(unattributed)
-	slices.Sort(hunks)
-	t.claimRow.SetVisible(len(unattributed) > 0)
 	// The file list marks each of these files; the label only counts them, so it stays one line.
-	t.claimLabel.SetText(fmt.Sprintf("Unattributed edits in %d files, held back from every publish", len(unattributed)))
-	t.claimLabel.SetTooltipText(strings.Join(hunks, "\n"))
-	t.claimButton.SetSensitive(t.chosen != "")
-	if s := t.session(); s != nil {
-		t.claimButton.SetLabel("Give to " + s.Title)
+	t.claimLabel.SetText(fmt.Sprintf("Unattributed edits in %d files, held back until a session takes them", len(unattributed)))
+	t.claimLabel.SetTooltipText(strings.Join(unattributed, "\n"))
+	t.claimLabel.SetVisible(len(unattributed) > 0)
+	t.showClaim()
+}
+
+// takeable lists, by path, who besides the picked session wrote edits there: the other
+// sessions' titles and "unattributed".
+func (t *PublishTab) takeable() map[string][]string {
+	out := map[string][]string{}
+	for _, s := range t.owners.Sessions {
+		if s.ID == t.chosen {
+			continue
+		}
+		for _, p := range s.Paths {
+			out[p] = append(out[p], s.Title)
+		}
+	}
+	for p := range t.owners.Unattributed {
+		out[p] = append(out[p], "unattributed")
+	}
+	return out
+}
+
+// showClaim offers the edits the picked session can take.
+func (t *PublishTab) showClaim() {
+	s := t.session()
+	t.claimRow.SetVisible(s != nil && len(t.takeable()) > 0)
+	if s != nil {
+		t.claimButton.SetLabel("Take Edits into " + s.Title + "…")
 	}
 }
 
@@ -676,28 +700,65 @@ func (t *PublishTab) sessionFiles() []string {
 func (t *PublishTab) chooseSession() {
 	if i := int(t.sessionPick.Selected()); i < len(t.owners.Sessions) {
 		t.chosen = t.owners.Sessions[i].ID
-		t.claimButton.SetLabel("Give to " + t.owners.Sessions[i].Title)
 	}
+	t.showClaim()
 	t.files.SetFiles(t.shown, t.sessionFiles())
 	t.updateButton()
 }
 
-// claim gives the hunks no single session wrote to the picked session.
+// claim asks which files' edits by other sessions or none go to the picked session, the
+// unattributed-only ones checked, and gives it every edit of those.
 func (t *PublishTab) claim() {
 	s := t.session()
 	if s == nil {
 		return
 	}
-	var failed []string
-	for path := range t.owners.Unattributed {
-		if _, err := publish.Claim(t.repo, s.ID, path, 0, 0); err != nil {
-			failed = append(failed, path+": "+err.Error())
+	takeable := t.takeable()
+	box := gtk.NewBox(gtk.OrientationVertical, 2)
+	checks := map[string]*gtk.CheckButton{}
+	for _, f := range t.working {
+		who, ok := takeable[f.Path]
+		if !ok {
+			continue
 		}
+		check := gtk.NewCheckButtonWithLabel(f.Path + " — " + strings.Join(who, ", "))
+		check.SetActive(slices.Equal(who, []string{"unattributed"}))
+		checks[f.Path] = check
+		box.Append(check)
 	}
-	if len(failed) > 0 {
-		alert(t.Root, "Give Edits to "+s.Title, strings.Join(failed, "\n"))
-	}
-	t.RefreshFiles()
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetChild(box)
+	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	scroll.SetMaxContentHeight(300)
+	scroll.SetPropagateNaturalHeight(true)
+	dialog := adw.NewAlertDialog("Take Edits into "+s.Title,
+		"Every edit of the checked files becomes "+s.Title+"'s, so its publish takes them and the other sessions' publishes no longer do.")
+	dialog.SetExtraChild(scroll)
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("take", "Take Edits")
+	dialog.SetResponseAppearance("take", adw.ResponseSuggested)
+	dialog.SetDefaultResponse("take")
+	dialog.SetCloseResponse("cancel")
+	dialog.ConnectResponse(func(response string) {
+		if response != "take" {
+			return
+		}
+		var failed []string
+		for path, check := range checks {
+			if !check.Active() {
+				continue
+			}
+			if _, err := publish.Claim(t.repo, s.ID, path, 0, 0, true); err != nil {
+				failed = append(failed, path+": "+err.Error())
+			}
+		}
+		if len(failed) > 0 {
+			slices.Sort(failed)
+			alert(t.Root, "Take Edits into "+s.Title, strings.Join(failed, "\n"))
+		}
+		t.RefreshFiles()
+	})
+	dialog.Present(t.Root)
 }
 
 func paths(files []git.File) []string {
@@ -1004,7 +1065,7 @@ func (t *PublishTab) publish() {
 		selected = mine
 	}
 	if len(t.working) > 0 && len(selected) == 0 {
-		alert(t.Root, "Publish", "No session's edits are picked. Pick the session whose edits to publish; give unattributed edits to it first.")
+		alert(t.Root, "Publish", "No session's edits are picked. Pick the session whose edits to publish; take other edits into it first.")
 		return
 	}
 	if len(t.working) > 0 && f.Title == "" {

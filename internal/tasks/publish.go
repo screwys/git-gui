@@ -32,8 +32,9 @@ The session is $CLAUDE_CODE_SESSION_ID, which Claude Code sets for its commands,
 wrote each hunk. A path is refused, with its hunks named, when one of them mixes this session's
 lines with another session's, or is unowned (written while no session's tool call ran, such as by
 a background command or by hand) or ambiguous (written while tool calls of several sessions
-ran); "git-gui claim PATH[:LINES]" takes unowned and ambiguous hunks. The window publishes the
-session picked in it. Without a session, PATHs go out whole.
+ran); "git-gui claim PATH[:LINES]" takes unowned and ambiguous hunks, and "git-gui claim --all
+PATH[:LINES]" shared ones and other sessions' too. The window publishes the session picked in it.
+Without a session, PATHs go out whole.
 
 --pr publishes onto an open PR someone else opened, a fork's included when it allows edits by
 maintainers. The checkout must already hold that PR's changes ("gh pr diff NUMBER | git apply"):
@@ -295,19 +296,28 @@ func Record([]string) int {
 	return 0
 }
 
-const claimUsage = `Usage: git-gui claim [--session ID] PATH[:LINE[-LINE]]...
+const claimUsage = `Usage: git-gui claim [--session ID] [--all] PATH[:LINE[-LINE]]...
 
 Gives this Claude Code session the unowned and ambiguous edits of each PATH, or of the hunks
 touching those lines of the working copy, so git-gui publish takes them. Unowned edits were made
 while no session's tool call ran (a background command, a hand edit); ambiguous ones while tool
-calls of several sessions ran. The session is $CLAUDE_CODE_SESSION_ID unless --session names it.
+calls of several sessions ran. --all takes other sessions' edits too, those they wrote alone and
+those shared with this session; they leave the other session's publishes. The session is
+$CLAUDE_CODE_SESSION_ID unless --session names it.
 `
 
-// Claim is "git-gui claim": unowned and ambiguous hunks become the session's.
+// Claim is "git-gui claim": unowned and ambiguous hunks, or with --all every hunk, become the
+// session's.
 func Claim(args []string) int {
-	session := os.Getenv(publish.SessionEnv)
-	if len(args) > 1 && args[0] == "--session" {
-		session, args = args[1], args[2:]
+	session, all := os.Getenv(publish.SessionEnv), false
+	for len(args) > 0 {
+		if args[0] == "--all" {
+			all, args = true, args[1:]
+		} else if len(args) > 1 && args[0] == "--session" {
+			session, args = args[1], args[2:]
+		} else {
+			break
+		}
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fmt.Print(claimUsage)
@@ -329,7 +339,7 @@ func Claim(args []string) int {
 				return 2
 			}
 		}
-		taken, err := publish.Claim(".", session, filepath.ToSlash(path), from, to)
+		taken, err := publish.Claim(".", session, filepath.ToSlash(path), from, to, all)
 		if err != nil {
 			fmt.Println(err)
 			return 1

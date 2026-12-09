@@ -86,11 +86,13 @@ while testing against real repositories.
   and `heir` passes an old ID's hunks to the new one unless the old one ran a hook after the new
   one's first (a fork working beside it). Publish takes the
   session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
-  ambiguous or unowned hunk; `git-gui claim` takes the last two. Without a session paths go
+  ambiguous or unowned hunk; `git-gui claim` takes the last two, `claim --all` every hunk, other
+  sessions' included. Without a session paths go
   whole. The window's publish tab lists the sessions with uncommitted hunks (`publish.Owners`,
   read from the ledger without a snapshot, titled from the `customTitle` at the end of each
   session's transcript under `~/.claude/projects`), lets only the picked session's files be checked,
-  always passes `--session`, and its "Give to" button claims the unattributed hunks. The ledger's `branches` names the sessions each branch's commits hold; when a
+  always passes `--session`, and its "Take Edits" dialog runs `claim --all` on the files checked
+  in it; files whose only other hunks are unattributed start checked. The ledger's `branches` names the sessions each branch's commits hold; when a
   closed branch or a cancelled queued publish gives its edits back with `--restore-descendants`
   (`returning`), the files stay and the base loses them, so the lines `@`'s diff covers only
   afterwards go to that session, or are ambiguous for several.

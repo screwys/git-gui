@@ -25,9 +25,10 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
   Store versions in one never touch another's.
 - Claude Code sessions sharing one jj checkout can edit the same files: hooks record which session
   wrote each hunk, and `git-gui publish` takes only the publishing session's, leaving the others'
-  uncommitted. Hunks it can't attribute are refused by name until `git-gui claim` takes them. The
+  uncommitted. Hunks it can't attribute are refused by name until `git-gui claim` takes them;
+  `git-gui claim --all` also takes other sessions' hunks, for work that builds on theirs. The
   window's publish tab names the session that wrote each file and publishes the session you pick,
-  its hunks only; **Give to** hands it the unattributed ones.
+  its hunks only; **Take Edits** gives it the files you check, whoever wrote them.
 - Every six hours git-gui-daemon prunes the build directories of the checkout, its session
   workspaces and its publish workspace: crates no build has used for three days go, and while
   they together pass `build_cache_limit_gb` in the config (150 by default), the crates used longest

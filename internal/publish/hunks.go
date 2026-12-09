@@ -816,7 +816,7 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 			}
 			if len(own) == 0 && !every {
 				if len(refused) == before {
-					fmt.Printf("%s holds only other sessions' edits; it stays here.\n", d.Path)
+					fmt.Printf("%s holds only other sessions' edits; it stays here (\"git-gui claim --all %s\" takes them).\n", d.Path, d.Path)
 				}
 				continue
 			}
@@ -852,7 +852,7 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 	}
 	if len(refused) > 0 {
 		return nil, fmt.Errorf("these edits are not this session's alone, so nothing was published:\n  %s\n"+
-			"Take unowned or ambiguous ones with \"git-gui claim PATH[:LINES]\"; publish shared ones once the other session's are published or reverted",
+			"Take unowned or ambiguous ones with \"git-gui claim PATH[:LINES]\", and shared ones or other sessions' with \"git-gui claim --all PATH[:LINES]\"",
 			strings.Join(refused, "\n  "))
 	}
 	return out, nil
@@ -939,15 +939,22 @@ func (c Checkout) stage(picks []picked) ([]string, func(), error) {
 	return []string{"--config-file", file, "--tool", "git-gui-hunks"}, cleanup, nil
 }
 
-// Claim gives the session the unowned and ambiguous edits of the path, or of the ones touching
-// lines from to to of the working copy when to is not 0, and returns how many hunks it took.
-func Claim(dir, session, path string, from, to int) (int, error) {
+// Claim gives the session the unowned and ambiguous edits of the path, and with all also those
+// other sessions wrote, alone or with it. It takes the hunks touching lines from to to of the
+// working copy when to is not 0, and returns how many hunks it took.
+func Claim(dir, session, path string, from, to int, all bool) (int, error) {
 	c, err := Open(dir)
 	if err != nil {
 		return 0, err
 	}
 	if session == "" {
 		return 0, fmt.Errorf("no session to claim for; pass --session or run it from Claude Code (%s)", SessionEnv)
+	}
+	takes := func(who []string) bool {
+		if all {
+			return !slices.Equal(who, []string{session})
+		}
+		return slices.Contains(who, "") || slices.Contains(who, ambiguous)
 	}
 	taken := 0
 	err = withLedger(c.Root, func(l *ledger) error {
@@ -970,7 +977,7 @@ func Claim(dir, session, path string, from, to int) (int, error) {
 				o.Gaps = map[int]string{}
 			}
 			if d.Binary {
-				if o.Binary == "" || o.Binary == ambiguous {
+				if takes(l.whose(o, hunk{}, true)) {
 					o.Binary = session
 					taken++
 				}
@@ -981,8 +988,7 @@ func Claim(dir, session, path string, from, to int) (int, error) {
 				if first, last := h.lines(); to != 0 && (last < from || first > to) {
 					continue
 				}
-				who := o.whose(h)
-				if !slices.Contains(who, "") && !slices.Contains(who, ambiguous) {
+				if !takes(l.whose(o, h, false)) {
 					continue
 				}
 				taken++
@@ -990,18 +996,23 @@ func Claim(dir, session, path string, from, to int) (int, error) {
 					for len(o.Lines) <= i {
 						o.Lines = append(o.Lines, "")
 					}
-					if o.Lines[i] == "" || o.Lines[i] == ambiguous {
+					if all || o.Lines[i] == "" || o.Lines[i] == ambiguous {
 						o.Lines[i] = session
 					}
 				}
 				for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
-					if all, ok := o.Gaps[g]; ok && slices.Contains(strings.Split(all, ","), ambiguous) {
-						kept := slices.DeleteFunc(strings.Split(all, ","), func(s string) bool { return s == ambiguous })
+					if owners, ok := o.Gaps[g]; ok && !all {
+						kept := slices.DeleteFunc(strings.Split(owners, ","), func(s string) bool { return s == ambiguous })
+						if len(kept) == len(strings.Split(owners, ",")) {
+							continue
+						}
 						delete(o.Gaps, g)
 						for _, s := range kept {
 							addOwner(o.Gaps, g, s)
 						}
 						addOwner(o.Gaps, g, session)
+					} else if ok {
+						o.Gaps[g] = session
 					}
 				}
 				if h.NewLen == 0 {

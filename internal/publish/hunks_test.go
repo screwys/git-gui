@@ -144,13 +144,32 @@ func TestPublishTakesOnlyTheSessionsHunks(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "f:4 ambiguous") || !strings.Contains(err.Error(), "f:10 unowned") {
 		t.Fatalf("ambiguous and unowned: %v", err)
 	}
-	if taken, err := Claim(root, "b", "f", 4, 10); err != nil || taken != 2 {
+	if taken, err := Claim(root, "b", "f", 4, 10, false); err != nil || taken != 2 {
 		t.Fatalf("claim took %d: %v", taken, err)
 	}
 	if picks, err = c.pick("b", []string{"f"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := string(picks[0].content); got != "1\nA\n3\nx\n5\n6\n7\nB\n9\n10\n" {
+		t.Fatalf("picked %q", got)
+	}
+
+	// Another session's hunk, alone or next to b's, is b's only with --all.
+	edit("a", "", "1", "A", "3", "x", "5", "a", "7", "B", "9", "10")
+	if taken, err := Claim(root, "b", "f", 6, 6, false); err != nil || taken != 0 {
+		t.Fatalf("claim without --all took %d: %v", taken, err)
+	}
+	if taken, err := Claim(root, "b", "f", 6, 6, true); err != nil || taken != 1 {
+		t.Fatalf("claim --all took %d: %v", taken, err)
+	}
+	edit("a", "", "1", "A", "3", "x", "5", "a", "7", "aB", "9", "10")
+	if taken, err := Claim(root, "b", "f", 0, 0, true); err != nil || taken != 1 {
+		t.Fatalf("claim --all of the shared hunk took %d: %v", taken, err)
+	}
+	if picks, err = c.pick("b", []string{"f"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(picks[0].content); got != "1\nA\n3\nx\n5\na\n7\naB\n9\n10\n" {
 		t.Fatalf("picked %q", got)
 	}
 }
