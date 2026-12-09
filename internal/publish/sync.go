@@ -51,10 +51,12 @@ func (c Checkout) sync(base string) error {
 	}
 	tag := fmt.Sprintf("git-gui-sync-%d-%d", os.Getpid(), time.Now().UnixNano())
 	left, err := c.dropLeft(trunk, tag)
-	// The working copy moves onto the base; open branches stay where they were pushed.
-	if first, ferr := c.base(); err == nil && ferr == nil && !exists(root, first+" & "+trunk) {
+	// The working copy moves onto the base; open branches stay where they were pushed. A parent no
+	// bookmark reaches is what a merged branch left here: its edits are on the base.
+	stale, _ := ids(root, "parents(@) ~ ::"+trunk+" ~ ::bookmarks()")
+	if first, ferr := c.base(); err == nil && ferr == nil && (len(stale) > 0 || !exists(root, first+" & "+trunk)) {
 		var others []string
-		if others, err = ids(root, "parents(@) ~ ::"+trunk); err == nil {
+		if others, err = ids(root, "(parents(@) ~ ::"+trunk+") & ::bookmarks()"); err == nil {
 			args := []string{"rebase", "-r", "@", "-o", trunk}
 			for _, other := range others {
 				args = append(args, "-o", other)
