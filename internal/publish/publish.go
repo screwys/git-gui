@@ -404,7 +404,7 @@ func Publish(dir string, o Options) (Result, error) {
 	// out as one commit and every publish amends it.
 	folds := o.PR == 0 && !o.KeepCommits
 	if folds {
-		if change, err = fold(root, branch, trunk, prTitle); err != nil {
+		if change, err = fold(root, branch, trunk); err != nil {
 			return Result{}, err
 		}
 	}
@@ -531,9 +531,10 @@ func Publish(dir string, o Options) (Result, error) {
 	return result, nil
 }
 
-// fold squashes the branch's own commits into its first one, titled title, and returns the branch's
-// change. A branch whose own commits have several roots stays as it is.
-func fold(root, branch, trunk, title string) (string, error) {
+// fold squashes the branch's own commits into its first one, which keeps its description (the PR
+// title and any trailers), and returns the branch's change. A branch whose own commits have
+// several roots stays as it is.
+func fold(root, branch, trunk string) (string, error) {
 	commits := own(branch, below(root, branch, trunk), trunk)
 	first, err := jjOut(root, "log", "--no-graph", "-r", "roots("+commits+")", "-T", `change_id ++ "\n"`)
 	if err != nil {
@@ -542,11 +543,7 @@ func fold(root, branch, trunk, title string) (string, error) {
 	if first = strings.TrimSpace(first); first != "" && !strings.Contains(first, "\n") {
 		rest := fmt.Sprintf("(%s) ~ %s", commits, first)
 		if exists(root, rest) {
-			message := []string{"-u"}
-			if title != "" {
-				message = []string{"-m", title}
-			}
-			if _, err := jjOut(root, append([]string{"squash", "--from", rest, "--into", first}, message...)...); err != nil {
+			if _, err := jjOut(root, "squash", "--from", rest, "--into", first, "-u"); err != nil {
 				return "", err
 			}
 			if err := jjRun(root, "bookmark", "set", branch, "-r", first, "--allow-backwards"); err != nil {

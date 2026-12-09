@@ -67,7 +67,7 @@ while testing against real repositories.
   paths into it with `jj squash --tool git-gui-hunks`, a diff editor that writes the picked
   contents, so the files here never change and other sessions' hunks stay in `@`. The bookmark is set at once, so rerunning a
   stopped publish continues it. An own branch is then folded (`fold`): its own commits are squashed
-  into their first, titled with the PR title, since the merge queue lands a PR as a merge commit
+  into their first, which keeps its description (title and trailers), since the merge queue lands a PR as a merge commit
   over its branch; generation's changes join that commit too, and the push moves the branch
   sideways. `--keep-commits` and `--pr N` keep the commits as they are. Generate and check run in the `publish` workspace at
   `<git-common-dir>/git-gui/publish`, on an empty child of the commit; what generation changes is

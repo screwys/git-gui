@@ -50,8 +50,8 @@ publishes the branch once the branches below merge. Follow a queued branch with 
 BRANCH".
 
 The base's merge queue lands a PR as a merge commit over its branch, so a branch of your own goes
-out as one commit titled with the PR title: every publish to it folds its commits into that one and
-force-pushes it. --keep-commits publishes a branch's commits as they are, for a long branch of
+out as one commit: every publish to it folds its commits into the first, which keeps its
+description, and force-pushes it. --keep-commits publishes a branch's commits as they are, for a long branch of
 finished commits.
 
 The project's generate command runs before committing and its check command before pushing, both
