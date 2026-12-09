@@ -27,6 +27,10 @@ const adoptedQuery = `a%d: repository(owner: %q, name: %q) { pullRequest(number:
 const prFragment = `fragment pr on PullRequest {
   number title url state isDraft isCrossRepository headRefName headRefOid mergeStateStatus
   autoMergeRequest { enabledAt }
+  mergeQueueEntry { headCommit { ...checks } }
+  timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 1) { nodes {
+    ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
+  } }
   repository { nameWithOwner }
   commits(last: 1) { nodes { commit { ...checks } } }
 }`
@@ -53,7 +57,7 @@ type PR struct {
 	URL    string   `json:"url"`
 	Branch string   `json:"branch"`
 	Head   string   `json:"head"`   // the head commit the status describes
-	Status string   `json:"status"` // running, passing, behind, updating, failing or conflict
+	Status string   `json:"status"` // running, passing, merging (in the merge queue), failing or conflict
 	Failed []string `json:"failed"`
 	Checks []Check  `json:"checks"` // the head commit's checks, for git-gui's checks view
 }
@@ -120,10 +124,6 @@ func (r *checkRollup) read() (checks []Check, failed []string, running bool) {
 	return checks, failed, running
 }
 
-// branchUpdate is the daemon's own merge of the base into a PR: from the head it replaced to the
-// merge commit, known once GitHub lists it. Its checks passing again is not news.
-type branchUpdate struct{ from, head string }
-
 func (p PR) key() string { return fmt.Sprintf("%s#%d", p.Repo, p.Number) }
 
 type prNode struct {
@@ -136,9 +136,19 @@ type prNode struct {
 	HeadRefName       string
 	HeadRefOid        string
 	MergeStateStatus  string
-	AutoMergeRequest  *struct{}
-	Repository        struct{ NameWithOwner string }
-	Commits           struct {
+	AutoMergeRequest  *struct{ EnabledAt string }
+	MergeQueueEntry   *struct {
+		HeadCommit *struct{ StatusCheckRollup *checkRollup }
+	}
+	TimelineItems struct {
+		Nodes []struct {
+			CreatedAt    string
+			Reason       string
+			BeforeCommit *struct{ Oid string }
+		}
+	}
+	Repository struct{ NameWithOwner string }
+	Commits    struct {
 		Nodes []struct {
 			Commit struct{ StatusCheckRollup *checkRollup }
 		}
@@ -220,28 +230,31 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 		for _, commit := range node.Commits.Nodes {
 			pr.Checks, pr.Failed, running = commit.Commit.StatusCheckRollup.read()
 		}
+		// The merge queue tests the PR on top of the base and the PRs ahead of it, and drops it when
+		// that fails; it is failing until a push or a new auto-merge request puts it back.
+		var queueFailed []string
+		if entry := node.MergeQueueEntry; entry != nil && entry.HeadCommit != nil {
+			_, queueFailed, _ = entry.HeadCommit.StatusCheckRollup.read()
+		}
+		for _, removed := range node.TimelineItems.Nodes {
+			if node.MergeQueueEntry == nil && removed.BeforeCommit != nil && removed.BeforeCommit.Oid == node.HeadRefOid &&
+				(node.AutoMergeRequest == nil || node.AutoMergeRequest.EnabledAt < removed.CreatedAt) {
+				queueFailed = append(queueFailed, "removed from the merge queue: "+removed.Reason)
+			}
+		}
 		switch {
 		case node.MergeStateStatus == "DIRTY":
 			pr.Status = "conflict"
 		case len(pr.Failed) > 0:
 			pr.Status = "failing"
-		// A behind PR is updated even while checks run: main requires up-to-date branches, so a run
-		// on the old head would have to happen again after the update anyway.
-		case node.MergeStateStatus == "BEHIND":
-			pr.Status = "behind"
+		case len(queueFailed) > 0:
+			pr.Status, pr.Failed = "failing", queueFailed
+		case node.MergeQueueEntry != nil:
+			pr.Status = "merging"
 		case running:
 			pr.Status = "running"
 		default:
 			pr.Status = "passing"
-		}
-		if pr.Status == "behind" && node.AutoMergeRequest != nil && !node.IsDraft {
-			if err := d.updateBranch(ctx, pr, node.HeadRefOid); err != nil {
-				log.Printf("%s: update branch: %v", pr.key(), err)
-			} else {
-				d.updates[pr.key()] = &branchUpdate{from: node.HeadRefOid}
-				pr.Status = "updating"
-				log.Printf("%s: updated its branch from its base", pr.key())
-			}
 		}
 		if pr.Status == "failing" || pr.Status == "conflict" {
 			key := fmt.Sprintf("%s:%s:%s", pr.key(), node.HeadRefOid, pr.Status)
@@ -257,19 +270,8 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 				notices = append(notices, [3]string{"critical", fmt.Sprintf("#%d %s: %s", pr.Number, pr.Status, pr.Title), detail})
 			}
 		}
-		update := d.updates[pr.key()]
-		switch {
-		case update == nil:
-		case update.head == "" && node.HeadRefOid != update.from:
-			update.head = node.HeadRefOid
-		case update.head != "" && node.HeadRefOid != update.head:
-			delete(d.updates, pr.key())
-			update = nil
-		}
-		ownMerge := update != nil && update.head == node.HeadRefOid
-		// Checks that were running or failing have all passed. Behind and updating say nothing of
-		// checks still running.
-		if was := before[pr.key()]; (was == "failing" || was == "running" && !ownMerge) && !running && slices.Contains([]string{"passing", "behind", "updating"}, pr.Status) {
+		// Checks that were running or failing have all passed.
+		if was := before[pr.key()]; (was == "failing" || was == "running") && !running && slices.Contains([]string{"passing", "merging"}, pr.Status) {
 			notices = append(notices, [3]string{"normal", fmt.Sprintf("#%d: checks passed", pr.Number), pr.Title})
 		}
 		prs = append(prs, pr)
@@ -311,11 +313,6 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 	for key := range d.notified {
 		if prKey, _, _ := strings.Cut(key, ":"); !open[prKey] {
 			delete(d.notified, key)
-		}
-	}
-	for key := range d.updates {
-		if !open[key] {
-			delete(d.updates, key)
 		}
 	}
 	d.state.PRs, d.state.Leaving = prs, leaving
@@ -382,13 +379,6 @@ func (d *daemon) sync(repo string) bool {
 		go notify("critical", repo+" not synced", message)
 	}
 	return false
-}
-
-func (d *daemon) updateBranch(ctx context.Context, pr PR, head string) error {
-	body, _ := json.Marshal(map[string]string{"expected_head_sha": head})
-	url := fmt.Sprintf("https://api.github.com/repos/%s/pulls/%d/update-branch", pr.Repo, pr.Number)
-	_, err := d.request(ctx, http.MethodPut, url, body)
-	return err
 }
 
 func (d *daemon) graphql(ctx context.Context, query string, variables map[string]any, out any) error {

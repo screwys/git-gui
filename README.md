@@ -35,8 +35,8 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
   ago go too. jj's operation log keeps a week.
 - A contributor's PR lands the same way: `git-gui publish --pr NUMBER` commits your rework onto
   their branch, fork included, so their PR is the one that merges.
-- Your open PRs, and the PRs of others you published onto, are watched: a PR that falls behind its base while auto-merge waits gets updated,
-  and you get notifications for failed checks, conflicts, passing checks, merges, release workflow
+- Your open PRs, and the PRs of others you published onto, are watched: auto-merge puts a PR in the
+  base's merge queue, and you get notifications for failed checks, failed merge queue runs, conflicts, passing checks, merges, release workflow
   results and finished commands.
 - `git-gui wait-push` follows the checks of a commit pushed straight to a branch: it notifies you
   and exits once they fail or pass.

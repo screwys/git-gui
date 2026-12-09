@@ -185,7 +185,7 @@ func NewPublishTab(repo string) *PublishTab {
 	left.Append(details)
 
 	options := group("Options")
-	t.autoMerge = gtk.NewCheckButtonWithLabel("Squash auto-merge")
+	t.autoMerge = gtk.NewCheckButtonWithLabel("Auto-merge")
 	t.autoMerge.SetActive(appConfig.DefaultAutoMerge)
 	t.full = gtk.NewCheckButtonWithLabel("Full checks (--full)")
 	t.full.SetTooltipText("Run the full check command instead of the focused checks")
@@ -1136,11 +1136,11 @@ func (t *PublishTab) publish() {
 	} else if f.Instant {
 		localChecks = "None"
 	}
-	squash := "Disabled"
+	autoMerge := "Disabled"
 	if f.AutoMerge {
-		squash = "Enabled"
+		autoMerge = "Merge Queue"
 	}
-	details = append(details, detail{"Squash Merge", squash}, detail{"Local Checks", localChecks})
+	details = append(details, detail{"Auto-merge", autoMerge}, detail{"Local Checks", localChecks})
 	confirm(t.Root, "Publish Pull Request", details, "PR Description Preview:", f.Body, "Publish PR", func() {
 		t.branch.SetText(f.Branch)
 		head, _ := git.Run(t.repo, "rev-parse", "HEAD")

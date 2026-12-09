@@ -1,9 +1,8 @@
 // Package daemon does git-gui's work that is not drawing the window.
 //
 // It runs commands under detached supervisors, so they outlive the window and the daemon.
-// It watches the user's open pull requests: a passing PR whose branch is behind its base gets
-// updated, failed checks and conflicts raise notifications, and a Rufin merge syncs the Rufin
-// checkout. It follows the checks of commits pushed straight to a branch when git-gui wait-push
+// It watches the user's open pull requests: failed checks, a failed merge queue run and conflicts
+// raise notifications, and a Rufin merge syncs the Rufin checkout. It follows the checks of commits pushed straight to a branch when git-gui wait-push
 // asks. It holds commands scheduled to run after a PR merges, and publishes queued behind
 // other work once that merged. git-gui talks to it over a Unix socket and reads its state
 // file, $XDG_STATE_HOME/git-gui/daemon.json.
@@ -36,7 +35,6 @@ func Run() {
 		statePath: StatePath(),
 		notified:  map[string]bool{},
 		syncError: map[string]string{},
-		updates:   map[string]*branchUpdate{},
 		wake:      make(chan struct{}, 1),
 	}
 	if data, err := os.ReadFile(d.statePath); err == nil {
@@ -86,7 +84,6 @@ type daemon struct {
 	state     State
 	notified  map[string]bool
 	syncError map[string]string
-	updates   map[string]*branchUpdate // by PR key; only watchPRs uses it
 	wake      chan struct{}
 	pruned    time.Time   // when jj's operation logs were last pruned
 	built     time.Time   // when the build directories were last pruned

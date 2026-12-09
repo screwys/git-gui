@@ -66,7 +66,10 @@ while testing against real repositories.
   whose edits the paths build on, adds it as a parent of `@`, and moves the session's hunks of the
   paths into it with `jj squash --tool git-gui-hunks`, a diff editor that writes the picked
   contents, so the files here never change and other sessions' hunks stay in `@`. The bookmark is set at once, so rerunning a
-  stopped publish continues it. Generate and check run in the `publish` workspace at
+  stopped publish continues it. An own branch is then folded (`fold`): its own commits are squashed
+  into their first, titled with the PR title, since the merge queue lands a PR as a merge commit
+  over its branch; generation's changes join that commit too, and the push moves the branch
+  sideways. `--keep-commits` and `--pr N` keep the commits as they are. Generate and check run in the `publish` workspace at
   `<git-common-dir>/git-gui/publish`, on an empty child of the commit; what generation changes is
   squashed in from the checkout (`publish@`), and `keepEdits` gives back the checkout's version
   of a file whose edit made there conflicts with it. `--run` without paths leaves the commit out
@@ -143,8 +146,7 @@ while testing against real repositories.
 - The form state of a publish lives in `state.json` as `rufin_publish_pending`. It is cleared when
   the publish completes or when PR discovery finds the branch's PR merged or closed.
 - A fork's PR is the branch `pr/N` everywhere (publish, the queue, `daemon.json`, `wait-pr`). Its
-  title and body are never edited: the first title is the squash subject passed to
-  `gh pr merge --auto`.
+  title and body are never edited; the merge queue names its merge commit.
 - **Release after PR merges** is a daemon schedule followed through `ScheduleFollower`.
 - PR titles and bodies a failed publish saved in branch config (`rufin-pr-title`, `rufin-pr-body`)
   are read back as drafts.
@@ -154,9 +156,11 @@ while testing against real repositories.
 - One GraphQL query every 30 s, 10 s while a schedule is active, with the `gh auth token`: the
   user's open PRs (`is:pr is:open author:@me`) and, by number, the adopted PRs of the publishing
   checkout, which are watched like the user's own. The token is read again after a 401 and never stored.
-- Branch updates use `PUT /repos/{repo}/pulls/{n}/update-branch` with `expected_head_sha`, only for
-  PRs with auto-merge, no failing checks and `mergeStateStatus == BEHIND`, also while checks run.
-  A failing PR gets main merged in by its fix push instead.
+- Rufin's master requires a merge queue (merge commits); `gh pr merge --auto` puts a PR in it once
+  its checks pass, and the queue tests it on the latest base, so nothing updates branches. A PR
+  with a `mergeQueueEntry` is `merging`; its entry's head commit carries the queue's checks. A
+  `RemovedFromMergeQueueEvent` at the PR's head, with no newer auto-merge request, makes it
+  `failing` with the event's reason.
 - `git-gui wait-push`, which agents run in the background after pushing straight to a branch
   (nocblue), sends `follow_push`; the daemon queries that commit's checks every pass (10 s) in a
   second query until they finish, keeps it in `pushes[]` (one per repo and branch, a newer push
@@ -183,7 +187,7 @@ while testing against real repositories.
   and `checks`, `schedules[]`, `releases` and `pushes[]` stable. `git-gui wait-pr`, which agents run in the
   background after publishing, waits on `prs[]` and exits on failing, conflict, merged or closed;
   given a queued branch it follows `schedules[]` and the publish job's record until the PR opens. A PR's `status` is one of `running`, `passing`,
-  `behind`, `updating`, `failing` or `conflict`.
+  `merging`, `failing` or `conflict`.
 
 ## Releases for other projects
 

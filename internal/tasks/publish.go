@@ -39,8 +39,8 @@ Without a session, PATHs go out whole.
 --pr publishes onto an open PR someone else opened, a fork's included when it allows edits by
 maintainers. The checkout must already hold that PR's changes ("gh pr diff NUMBER | git apply"):
 every file the PR changes goes out as it is here, less other sessions' hunks, besides PATHs, so
-a file put back to the base leaves the PR. The PR keeps its title; TITLE names the commit and, on
-the first publish, the squash commit. Without TITLE the PR is merged with the base, checked and set
+a file put back to the base leaves the PR. The PR keeps its title and its commits; TITLE names the
+new commit. Without TITLE the PR is merged with the base, checked and set
 to auto-merge as it is. A fork's PR is the branch "pr/NUMBER" here, which --branch also takes; "git-gui wait-pr
 NUMBER" follows it like one of your own.
 
@@ -48,6 +48,11 @@ Paths whose edits build on edits another open branch of this checkout made in th
 queued instead: their commit goes on top of that branch, the checks run now, and git-gui-daemon
 publishes the branch once the branches below merge. Follow a queued branch with "git-gui wait-pr
 BRANCH".
+
+The base's merge queue lands a PR as a merge commit over its branch, so a branch of your own goes
+out as one commit titled with the PR title: every publish to it folds its commits into that one and
+force-pushes it. --keep-commits publishes a branch's commits as they are, for a long branch of
+finished commits.
 
 The project's generate command runs before committing and its check command before pushing, both
 in the publish workspace on exactly the published commits.
@@ -62,7 +67,7 @@ Options, anywhere on the line ("--" ends them):
   --full            Run the full check command instead of the check command
   --instant         No generation and no checks
   --no-auto-merge   Leave auto-merge off
-  --merge-commit    Merge with a merge commit instead of squashing
+  --keep-commits    Publish the branch's commits as they are instead of folding them into one
   --session ID      The Claude Code session publishing (default: $CLAUDE_CODE_SESSION_ID)
   --print-branch    Print the branch it would publish and stop
 `
@@ -124,8 +129,8 @@ func Publish(args []string) int {
 			o.Instant = true
 		case "--no-auto-merge":
 			o.AutoMerge = false
-		case "--merge-commit":
-			o.MergeCommit = true
+		case "--keep-commits":
+			o.KeepCommits = true
 		case "--session":
 			o.Session = value()
 		case "--print-branch":
@@ -187,8 +192,8 @@ func enqueue(o publish.Options, branch string) int {
 	if !o.AutoMerge {
 		command = append(command, "--no-auto-merge")
 	}
-	if o.MergeCommit {
-		command = append(command, "--merge-commit")
+	if o.KeepCommits {
+		command = append(command, "--keep-commits")
 	}
 	if err == nil {
 		_, err = client.Request(daemon.Request{Op: "schedule", Schedule: &daemon.Schedule{

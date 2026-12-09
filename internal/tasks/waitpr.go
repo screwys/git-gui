@@ -13,8 +13,8 @@ import (
 	"github.com/screwys/git-gui/internal/git"
 )
 
-// WaitPR waits, without querying GitHub, until git-gui-daemon reports the PR failing or in
-// conflict, or the PR leaves the open list. An agent runs it in the background after publishing,
+// WaitPR waits, without querying GitHub, until git-gui-daemon reports the PR failing (its checks
+// or its merge queue run) or in conflict, or the PR leaves the open list. An agent runs it in the background after publishing,
 // so it is woken only when something needs it. A queued branch is followed until its publish
 // opens the PR. Exit status: 0 merged, 1 failing, 2 conflict or a queued publish that failed,
 // 3 closed or dequeued, 4 unable to wait.
@@ -86,8 +86,7 @@ func ghHead(repo, branch string) string {
 }
 
 func waitPR(repo string, number int) int {
-	// Statuses of earlier heads are stale: wait for the one this push made, or one the daemon's
-	// branch update made after it.
+	// Statuses of earlier heads are stale: wait for the one this push made, or a later one.
 	head := strings.TrimSpace(gh(repo, number, ".headRefOid"))
 	for {
 		state := client.State()

@@ -34,7 +34,7 @@ type Options struct {
 	FullCheck           string // run instead of Check with Full
 	Full, Instant       bool
 	AutoMerge           bool
-	MergeCommit         bool
+	KeepCommits         bool // publish an own branch's commits as they are instead of folding them
 }
 
 // Result is what a publish made. Queued names what a queued publish waits for.
@@ -400,6 +400,14 @@ func Publish(dir string, o Options) (Result, error) {
 	if err := jjRun(root, "bookmark", "set", branch, "-r", change, "--allow-backwards"); err != nil {
 		return Result{}, err
 	}
+	// The merge queue lands a PR as a merge commit over the branch's commits, so an own branch goes
+	// out as one commit and every publish amends it.
+	folds := o.PR == 0 && !o.KeepCommits
+	if folds {
+		if change, err = fold(root, branch, trunk, prTitle); err != nil {
+			return Result{}, err
+		}
+	}
 	c.record(branch)
 	work, err := c.enterPublish(change)
 	if err != nil {
@@ -415,13 +423,12 @@ func Publish(dir string, o Options) (Result, error) {
 			return Result{}, err
 		}
 	}
-	// What the commands changed joins the change; one that was already published gets a commit of
-	// its own.
+	// What the commands changed joins the change; someone else's PR gets a commit of its own.
 	if _, err := jjOut(work, "util", "snapshot"); err != nil {
 		return Result{}, err
 	}
 	if !exists(work, "@ & empty()") {
-		if created {
+		if created || folds {
 			if err = jjRun(root, "squash", "--from", "publish@", "--into", change); err == nil {
 				_, err = c.enterPublish(change)
 			}
@@ -514,25 +521,40 @@ func Publish(dir string, o Options) (Result, error) {
 	_ = gitRun(root, nil, "config", "--local", "--unset-all", "branch."+branch+".rufin-pr-body")
 	result.Number = number
 	result.URL, _ = ghOut(root, "pr", "view", strconv.Itoa(number), "--repo", slug, "--json", "url", "--jq", ".url")
-	// Someone else's PR keeps its title and body; the first title given here names its squash
-	// commit instead.
+	// The base's merge queue takes the PR once its checks pass; the queue decides how it merges.
 	if o.AutoMerge && (o.PR == 0 || pr.AutoMergeRequest == nil) {
-		merge := []string{"pr", "merge", strconv.Itoa(number), "--repo", slug, "--auto", "--squash"}
-		switch {
-		case o.MergeCommit:
-			merge[len(merge)-1] = "--merge"
-		case o.PR != 0 && o.Title != "":
-			merge = append(merge, "--subject", fmt.Sprintf("%s (#%d)", o.Title, number))
-		}
-		if !fork {
-			merge = append(merge, "--delete-branch")
-		}
-		if err := ghRun(root, merge...); err != nil {
+		if err := ghRun(root, "pr", "merge", strconv.Itoa(number), "--repo", slug, "--auto"); err != nil {
 			fmt.Println("Auto-merge not enabled:", err)
 		}
 	}
 	fmt.Printf("Published PR #%d: %s\n", number, result.URL)
 	return result, nil
+}
+
+// fold squashes the branch's own commits into its first one, titled title, and returns the branch's
+// change. A branch whose own commits have several roots stays as it is.
+func fold(root, branch, trunk, title string) (string, error) {
+	commits := own(branch, below(root, branch, trunk), trunk)
+	first, err := jjOut(root, "log", "--no-graph", "-r", "roots("+commits+")", "-T", `change_id ++ "\n"`)
+	if err != nil {
+		return "", err
+	}
+	if first = strings.TrimSpace(first); first != "" && !strings.Contains(first, "\n") {
+		rest := fmt.Sprintf("(%s) ~ %s", commits, first)
+		if exists(root, rest) {
+			message := []string{"-u"}
+			if title != "" {
+				message = []string{"-m", title}
+			}
+			if _, err := jjOut(root, append([]string{"squash", "--from", rest, "--into", first}, message...)...); err != nil {
+				return "", err
+			}
+			if err := jjRun(root, "bookmark", "set", branch, "-r", first, "--allow-backwards"); err != nil {
+				return "", err
+			}
+		}
+	}
+	return jjOut(root, "log", "--no-graph", "-r", bookmark(branch), "-T", "change_id")
 }
 
 func queued(branch string, behind []string) Result {
