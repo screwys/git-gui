@@ -1,6 +1,6 @@
 # Git GUI
 
-A GTK4 command center GUI + daemon for git operations, extremely personal as is but you can likely bend it to your tastes. Main use case is being able to do git operations including releases from GUI, including basic file editing and actually watching CI; while also handling a lot of manual work for merges automatically. The daemon notifies about failed CIs.  Overall this is mainly for Rufin, since `master` is protected it updates PR branches automatically, watches CI, starts releases (the automation itself is inside Rufin repo) and it also helps for my other projects when I need to watch CI, put work on the main branch directly so it gives agents a systematic way to push and watch CIs without creating PRs.
+A GTK4 command center GUI + daemon for git operations, extremely personal as is but you can likely bend it to your tastes. Main use case is being able to do git operations including releases from GUI, including basic file editing and actually watching CI; while also handling a lot of manual work for merges automatically. The daemon notifies about failed CIs.  Overall this is mainly for Rufin, it puts PRs in `master`'s merge queue, watches CI, starts releases (the automation itself is inside Rufin repo) and it also helps for my other projects when I need to watch CI, put work on the main branch directly so it gives agents a systematic way to push and watch CIs without creating PRs.
 
 ## Features
 
@@ -37,7 +37,8 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
   their branch, fork included, so their PR is the one that merges.
 - Your open PRs, and the PRs of others you published onto, are watched: auto-merge puts a PR in the
   base's merge queue, and you get notifications for failed checks, failed merge queue runs, conflicts, passing checks, merges, release workflow
-  results and finished commands.
+  results and finished commands. A PR publish opens unsubscribes you from it, so GitHub notifies
+  you about it only when you are mentioned.
 - `git-gui admin-merge NUMBER` lands a PR now, past its checks and the merge queue, for when a
   runner is down: it takes the PR out of the queue if it is in it, then merges it as an administrator.
 - `git-gui wait-push` follows the checks of a commit pushed straight to a branch: it notifies you

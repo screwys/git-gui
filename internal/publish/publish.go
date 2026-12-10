@@ -511,6 +511,13 @@ func Publish(dir string, o Options) (Result, error) {
 			return result, err
 		}
 		number = openPR(root, slug, branch)
+		// git-gui-daemon notifies about the PR's checks, conflicts and merge, so GitHub's own
+		// notifications to its author are dropped; a mention still notifies.
+		if number != 0 {
+			if err := unsubscribe(root, slug, number); err != nil {
+				fmt.Println("Still subscribed to the PR:", err)
+			}
+		}
 	} else if o.BodySet && o.PR == 0 {
 		_ = ghRun(root, "pr", "edit", strconv.Itoa(number), "--repo", slug, "--body", o.Body)
 	}
@@ -529,6 +536,16 @@ func Publish(dir string, o Options) (Result, error) {
 	}
 	fmt.Printf("Published PR #%d: %s\n", number, result.URL)
 	return result, nil
+}
+
+// unsubscribe stops GitHub's notifications about the PR for the user.
+func unsubscribe(root, slug string, number int) error {
+	id, err := ghOut(root, "pr", "view", strconv.Itoa(number), "--repo", slug, "--json", "id", "--jq", ".id")
+	if err != nil {
+		return err
+	}
+	return ghRun(root, "api", "graphql", "--silent", "-f", "id="+strings.TrimSpace(id), "-f",
+		"query=mutation($id: ID!) { updateSubscription(input: {subscribableId: $id, state: UNSUBSCRIBED}) { clientMutationId } }")
 }
 
 // fold squashes the branch's own commits into its first one, which keeps its description (the PR

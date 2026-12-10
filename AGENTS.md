@@ -179,6 +179,8 @@ while testing against real repositories.
   reruns each job cancelled before its first step, which never got a runner; Rufin's Required job
   puts such a merge queue entry back at the end itself. There, failed checks beside such a job read
   as `running`, not `failing` (`checkRollup.read`).
+- A PR `publish` opens gets `updateSubscription` UNSUBSCRIBED (`unsubscribe`): the daemon's
+  notices replace GitHub's, and mentions still notify.
 - `git-gui admin-merge N` (`tasks/adminmerge.go`) dequeues a queued PR (`dequeuePullRequest`; gh
   refuses `--admin` on one in the queue and cannot dequeue) and runs `gh pr merge --admin --merge`.
 - `git-gui wait-push`, which agents run in the background after pushing straight to a branch
