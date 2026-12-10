@@ -62,6 +62,7 @@ type ChecksView struct {
 func NewChecksView(repo string) *ChecksView {
 	v := &ChecksView{Root: gtk.NewBox(gtk.OrientationVertical, 6), repo: repo, slug: git.RemoteSlug(repo)}
 	margins(v.Root, 6)
+	// The title has its own line, so the buttons never squeeze it down to "PR ...".
 	header := gtk.NewBox(gtk.OrientationHorizontal, 8)
 	v.title = gtk.NewLabel("No active PR detected")
 	v.title.AddCSSClass("heading")
@@ -78,11 +79,13 @@ func NewChecksView(repo string) *ChecksView {
 	v.admin.SetTooltipText("Merge now with admin rights, past the checks and the merge queue")
 	v.admin.SetSensitive(false)
 	v.admin.ConnectClicked(v.adminMerge)
-	header.Append(v.title)
+	v.pill.SetHExpand(true)
+	v.pill.SetHAlign(gtk.AlignStart)
 	header.Append(v.pill)
 	header.Append(refresh)
 	header.Append(v.open)
 	header.Append(v.admin)
+	v.Root.Append(v.title)
 	v.Root.Append(header)
 	v.progress = gtk.NewProgressBar()
 	v.Root.Append(v.progress)
@@ -130,6 +133,7 @@ func (v *ChecksView) Clear() {
 	v.title.SetTooltipText("")
 	v.open.SetSensitive(false)
 	v.admin.SetSensitive(false)
+	v.admin.SetLabel("Admin Merge")
 	setPill(v.pill, "No PR", "idle")
 	config.Set("rufin_tracked_pr", nil)
 }
@@ -250,6 +254,7 @@ func (v *ChecksView) showHeader() {
 	v.title.SetTooltipText(text)
 	v.open.SetSensitive(v.URL != "")
 	v.admin.SetSensitive(v.State == "OPEN")
+	v.admin.SetLabel("Admin Merge #" + strconv.Itoa(v.Number))
 	if saved := (trackedPR{strconv.Itoa(v.Number), v.Title, v.URL, v.State}); saved != v.saved {
 		v.saved = saved
 		config.Set("rufin_tracked_pr", saved)
