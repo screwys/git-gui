@@ -21,6 +21,7 @@ type CommitTab struct {
 	term     *Terminal
 	summary  *gtk.Entry
 	body     *gtk.TextView
+	action   *gtk.Button
 	push     *gtk.CheckButton
 	amend    *gtk.CheckButton
 	skipHook *gtk.CheckButton
@@ -32,44 +33,38 @@ type CommitTab struct {
 
 // NewCommitTab builds the tab for repo.
 func NewCommitTab(repo string) *CommitTab {
-	t := &CommitTab{repo: repo, files: NewFileList("Commit & Push", true), diff: NewDiffView(repo), term: NewTerminal(repo, "commit", "")}
-	t.files.Button.SetTooltipText("Commit selected changes and push to origin")
-
-	message := group("Commit Message")
+	t := &CommitTab{repo: repo, files: NewFileList(true), diff: NewDiffView(repo), term: NewTerminal(repo, "commit", "")}
+	// The files take the free height; the composer below keeps one height.
+	top := gtk.NewBox(gtk.OrientationVertical, 8)
+	margins(top, 8)
+	top.SetVExpand(true)
+	top.Append(t.files.Root)
+	form := composer()
 	t.summary = gtk.NewEntry()
-	t.body = gtk.NewTextView()
-	t.body.SetWrapMode(gtk.WrapWordChar)
-	bodyScroll := gtk.NewScrolledWindow()
-	bodyScroll.SetChild(t.body)
-	bodyScroll.SetMinContentHeight(60)
-	bodyScroll.SetVExpand(true)
-	bodyScroll.AddCSSClass("card")
-	message.Append(row("Summary:", t.summary))
-	message.Append(bodyScroll)
-	message.SetVExpand(true)
-
-	options := group("Options")
-	t.push = gtk.NewCheckButtonWithLabel("Push to origin upon commit")
+	t.summary.SetTooltipText("The commit's subject; empty uses the one shown")
+	var body gtk.Widgetter
+	t.body, body = textArea("Description (optional)…")
+	t.push = gtk.NewCheckButtonWithLabel("Push")
+	t.push.SetTooltipText("Push to origin upon commit, rebasing onto it first")
 	t.push.SetActive(true)
-	t.amend = gtk.NewCheckButtonWithLabel("Amend (--amend)")
-	t.skipHook = gtk.NewCheckButtonWithLabel("Skip pre-push (--no-verify)")
+	t.amend = gtk.NewCheckButtonWithLabel("Amend")
+	t.amend.SetTooltipText("Amend the last commit (--amend)")
+	t.skipHook = gtk.NewCheckButtonWithLabel("Skip pre-push")
 	t.skipHook.SetTooltipText("Bypass git pre-push hook checks with --no-verify")
-	options.Append(t.push)
-	options.Append(t.amend)
-	options.Append(t.skipHook)
-
-	// The message and options share a pane below the file list, so a handle resizes the message.
-	bottom := gtk.NewBox(gtk.OrientationVertical, 8)
-	bottom.SetMarginTop(8)
-	bottom.Append(message)
-	bottom.Append(options)
-	left := gtk.NewPaned(gtk.OrientationVertical)
-	margins(left, 8)
-	left.SetStartChild(t.files.Root)
-	left.SetEndChild(bottom)
-	left.SetShrinkStartChild(false)
-	left.SetShrinkEndChild(false)
-	left.SetResizeEndChild(false)
+	t.action = actionButton("Commit & Push", "Commit", "Push")
+	t.action.SetTooltipText("Commit selected changes and push to origin")
+	actionRow := gtk.NewBox(gtk.OrientationHorizontal, 8)
+	actionRow.Append(t.push)
+	actionRow.Append(t.amend)
+	actionRow.Append(t.skipHook)
+	actionRow.Append(spacer())
+	actionRow.Append(t.action)
+	form.Append(t.summary)
+	form.Append(body)
+	form.Append(actionRow)
+	left := gtk.NewBox(gtk.OrientationVertical, 0)
+	left.Append(top)
+	left.Append(form)
 
 	right := gtk.NewPaned(gtk.OrientationVertical)
 	margins(right, 8)
@@ -81,7 +76,7 @@ func NewCommitTab(repo string) *CommitTab {
 	t.files.OnActivate = func(path string) { t.showFiles([]string{path}) }
 	t.files.OnView = func(paths []string) { t.showFiles(paths) }
 	t.files.OnChecked = t.updateButton
-	t.files.Button.ConnectClicked(t.run)
+	t.action.ConnectClicked(t.run)
 	// Enter in Summary opens the confirmation, whose default response a second Enter picks.
 	t.summary.ConnectActivate(t.run)
 	t.push.ConnectToggled(t.updateButton)
@@ -202,8 +197,8 @@ func (t *CommitTab) updateButton() {
 			label = "Commit & Push"
 		}
 	}
-	t.files.Button.SetLabel(label)
-	t.files.Button.SetSensitive(!t.term.Runner.Running())
+	t.action.SetLabel(label)
+	t.action.SetSensitive(!t.term.Runner.Running())
 	t.summary.SetPlaceholderText(defaultSummary(pick(t.working, t.files.Checked())))
 }
 
@@ -305,7 +300,7 @@ func (t *CommitTab) run() {
 		}
 		steps = append(steps, shellJoin(command))
 	}
-	action := t.files.Button.Label()
+	action := t.action.Label()
 	title := summary
 	switch {
 	case title == "" && committing:
@@ -383,5 +378,63 @@ func row(label string, field gtk.Widgetter) *gtk.Box {
 		w.SetHExpand(true)
 	}
 	box.Append(field)
+	return box
+}
+
+// composer is the form under a tab's file list. It holds no lists, so it keeps one height and
+// the files above take the rest.
+func composer() *gtk.Box {
+	box := gtk.NewBox(gtk.OrientationVertical, 8)
+	box.AddCSSClass("composer")
+	return box
+}
+
+// textArea is a text field a few lines tall with a placeholder that shows while it is empty;
+// GtkTextView has none of its own.
+func textArea(placeholder string) (*gtk.TextView, gtk.Widgetter) {
+	view := gtk.NewTextView()
+	view.SetWrapMode(gtk.WrapWordChar)
+	view.SetTopMargin(6)
+	view.SetLeftMargin(8)
+	view.SetRightMargin(8)
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetChild(view)
+	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	scroll.SetSizeRequest(-1, 66)
+	scroll.AddCSSClass("card")
+	hint := gtk.NewLabel(placeholder)
+	hint.AddCSSClass("dim")
+	hint.SetHAlign(gtk.AlignStart)
+	hint.SetVAlign(gtk.AlignStart)
+	hint.SetMarginStart(8)
+	hint.SetMarginTop(6)
+	hint.SetCanTarget(false)
+	view.Buffer().ConnectChanged(func() { hint.SetVisible(view.Buffer().CharCount() == 0) })
+	overlay := gtk.NewOverlay()
+	overlay.SetChild(scroll)
+	overlay.AddOverlay(hint)
+	return view, overlay
+}
+
+// actionButton is a tab's primary button, as wide as the longest of its labels, so changing the
+// label never moves the row.
+func actionButton(labels ...string) *gtk.Button {
+	b := gtk.NewButton()
+	b.AddCSSClass("suggested-action")
+	width := 0
+	for _, label := range labels {
+		b.SetLabel(label)
+		_, natural, _, _ := b.Measure(gtk.OrientationHorizontal, -1)
+		width = max(width, natural)
+	}
+	b.SetSizeRequest(width, -1)
+	b.SetLabel(labels[0])
+	return b
+}
+
+// spacer takes the free width of a row.
+func spacer() *gtk.Box {
+	box := gtk.NewBox(gtk.OrientationHorizontal, 0)
+	box.SetHExpand(true)
 	return box
 }

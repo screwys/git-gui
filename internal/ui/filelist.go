@@ -15,7 +15,6 @@ import (
 type FileList struct {
 	Root     *gtk.Box
 	Title    *gtk.Label
-	Button   *gtk.Button // the tab's primary action; hidden when unused
 	View     *gtk.Button
 	list     *gtk.ListBox
 	scroll   *gtk.ScrolledWindow
@@ -38,7 +37,8 @@ type FileList struct {
 }
 
 // NewFileList builds a list. With checkNew, new rows arrive checked while every row is checked.
-func NewFileList(action string, checkNew bool) *FileList {
+// The tab's own action lives with its form, not here.
+func NewFileList(checkNew bool) *FileList {
 	f := &FileList{Root: gtk.NewBox(gtk.OrientationVertical, 4), list: gtk.NewListBox(), checkNew: checkNew,
 		checked: map[string]bool{}, selectable: map[string]bool{}}
 	header := gtk.NewBox(gtk.OrientationHorizontal, 6)
@@ -73,23 +73,16 @@ func NewFileList(action string, checkNew bool) *FileList {
 		f.list.InvalidateFilter()
 		f.syncAll()
 	})
-	filterRow.Append(f.all)
-	filterRow.Append(f.filter)
-	f.Root.Append(filterRow)
-
-	buttons := gtk.NewBox(gtk.OrientationHorizontal, 6)
-	f.Button = gtk.NewButtonWithLabel(action)
-	f.Button.AddCSSClass("suggested-action")
-	f.Button.SetVisible(action != "")
 	f.View = gtk.NewButtonWithLabel("View Diff")
 	f.View.ConnectClicked(func() {
 		if f.OnView != nil {
 			f.OnView(f.Checked())
 		}
 	})
-	buttons.Append(f.Button)
-	buttons.Append(f.View)
-	f.Root.Append(buttons)
+	filterRow.Append(f.all)
+	filterRow.Append(f.filter)
+	filterRow.Append(f.View)
+	f.Root.Append(filterRow)
 	f.list.SetSelectionMode(gtk.SelectionSingle)
 	f.list.SetFilterFunc(func(row *gtk.ListBoxRow) bool {
 		i := row.Index()

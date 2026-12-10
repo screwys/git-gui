@@ -54,7 +54,7 @@ type ChangesTab struct {
 
 // NewChangesTab builds the tab for repo.
 func NewChangesTab(repo string) *ChangesTab {
-	c := &ChangesTab{repo: repo, limit: commitPage, files: NewFileList("", false), diff: NewDiffView(repo)}
+	c := &ChangesTab{repo: repo, limit: commitPage, files: NewFileList(false), diff: NewDiffView(repo)}
 	c.diff.ReadOnly = true
 	c.diff.updateControls()
 	c.Root = gtk.NewBox(gtk.OrientationVertical, 6)

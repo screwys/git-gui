@@ -23,6 +23,8 @@ const css = `
 .console, .diff { font-family: monospace; font-size: 0.92em; }
 .gutter { font-family: monospace; font-size: 0.92em; }
 .dim { color: alpha(@view_fg_color, 0.55); }
+.pill.parked { background: alpha(#c061cb, 0.2); color: #c061cb; }
+.composer { padding: 10px; border-top: 1px solid alpha(@window_fg_color, 0.1); background: alpha(@window_fg_color, 0.03); }
 `
 
 func loadCSS() {

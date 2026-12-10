@@ -33,10 +33,11 @@ type project struct {
 	stateKey         string // where the selected subtab is saved
 	notebook         *gtk.Notebook
 	tabs             []tab
-	commands         *jobPage  // top-bar commands: fetch, pull, sync, Android, restart
-	host             *Terminal // the terminal showing commands
-	slug             string    // "owner/name" on GitHub, as daemon.json names PRs
-	prs              string    // projectPRs when the project last followed a PR change
+	commands         *jobPage    // top-bar commands: fetch, pull, sync, Android, restart
+	host             *Terminal   // the terminal showing commands
+	publish          *PublishTab // Rufin's, whose checkouts the Run menu lists
+	slug             string      // "owner/name" on GitHub, as daemon.json names PRs
+	prs              string      // projectPRs when the project last followed a PR change
 }
 
 // projectPRs sums up the daemon's open and leaving PRs of one repository.
@@ -58,6 +59,7 @@ type Window struct {
 	projects []*project
 	notebook *gtk.Notebook
 	buttons  map[string]*gtk.Button
+	run      *gtk.MenuButton // runs the devel app from a checkout
 }
 
 func newWindow(app *adw.Application) *Window {
@@ -108,6 +110,24 @@ func newWindow(app *adw.Application) *Window {
 		}
 	})
 	add("restart", "system-reboot-symbolic", "Restart", "Restart Server (just restart)", true, func() { w.runTool("just", "restart") })
+	w.run = gtk.NewMenuButton()
+	runLabel := adw.NewButtonContent()
+	runLabel.SetIconName("media-playback-start-symbolic")
+	runLabel.SetLabel("Run")
+	w.run.SetChild(runLabel)
+	w.run.SetAlwaysShowArrow(true)
+	w.run.SetTooltipText("Run the devel app from a checkout")
+	runItems := gtk.NewBox(gtk.OrientationVertical, 2)
+	margins(runItems, 6)
+	runMenu := gtk.NewPopover()
+	runMenu.SetChild(runItems)
+	runMenu.ConnectShow(func() {
+		if p := w.active(); p.publish != nil {
+			p.publish.fillRunMenu(runItems, runMenu)
+		}
+	})
+	w.run.SetPopover(runMenu)
+	header.PackStart(w.run)
 
 	w.notebook = gtk.NewNotebook()
 	w.notebook.SetScrollable(true)
@@ -202,6 +222,7 @@ func (w *Window) addProjectView(name, repo, kind, stateKey string) *project {
 	switch kind {
 	case "rufin":
 		publish := NewPublishTab(repo)
+		p.publish = publish
 		release := NewRufinReleaseTab(repo)
 		p.tabs = []tab{{"Publish PR", publish.Root, publish.Refresh, publish.RefreshFiles, publish.term},
 			{"Release", release.Root, release.Refresh, nil, release.out.term}, changesTab}
@@ -305,6 +326,7 @@ func (w *Window) refreshActive() {
 	for name, b := range w.buttons {
 		b.SetVisible(slices.Contains(visible, name))
 	}
+	w.run.SetVisible(p.publish != nil)
 	if p.kind == "igloo" {
 		w.buttons["android"].SetTooltipText("Build & Install Android App (just build-android)")
 	} else {

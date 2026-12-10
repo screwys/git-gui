@@ -66,16 +66,23 @@ type PublishTab struct {
 	term   *Terminal
 	checks *ChecksView
 	bottom *gtk.Notebook
-	queue  *listGroup
+	action *gtk.Button
 
-	branches, workspaces *listGroup
-	runs                 map[string]*jobPage // the Run pages by checkout path
+	// The Branches page lists the checkout's open, queued and parked branches.
+	branchRows  *gtk.Box
+	branchTab   *gtk.Label
+	branchShown string
+	open        []publish.Branch
+	parked      []publish.Branch
+	waiting     []*daemon.Schedule
+	checkouts   [][2]string         // where the app can run from: title and path
+	runs        map[string]*jobPage // the Run pages by checkout path
 
 	branch, base, title  *gtk.Entry
 	body                 *gtk.TextView
 	prLabel, branchError *gtk.Label
-	autoMerge, full      *gtk.CheckButton
-	instant              *gtk.CheckButton
+	autoMerge            *gtk.CheckButton
+	checkMode            *gtk.DropDown // Focused, Full or None
 	banner               *gtk.Box
 	bannerText           *gtk.Label
 
@@ -108,13 +115,12 @@ type PublishTab struct {
 
 // NewPublishTab builds the tab for the Rufin checkout at repo.
 func NewPublishTab(repo string) *PublishTab {
-	t := &PublishTab{repo: repo, files: NewFileList("Publish PR", true), diff: NewDiffView(repo),
-		term: NewTerminal(repo, "publish", "publish"), checks: NewChecksView(repo), queue: newListGroup("Queue"),
-		branches: newListGroup("Open Branches"), workspaces: newListGroup("Run the App"), runs: map[string]*jobPage{}}
-	// The session and its files fill the top of the left side; the forms below scroll in a pane
-	// of their own, so a group appearing or growing there never moves the file list.
+	t := &PublishTab{repo: repo, files: NewFileList(true), diff: NewDiffView(repo),
+		term: NewTerminal(repo, "publish", "publish"), checks: NewChecksView(repo), runs: map[string]*jobPage{}}
+	// The session and its files take the free height; the composer below keeps one height.
 	top := gtk.NewBox(gtk.OrientationVertical, 8)
-	forms := gtk.NewBox(gtk.OrientationVertical, 8)
+	margins(top, 8)
+	top.SetVExpand(true)
 	t.sessionList = gtk.NewStringList(nil)
 	t.sessionPick = gtk.NewDropDown(t.sessionList, nil)
 	// A long session title is shortened on the button, so it never widens the left side; the
@@ -133,7 +139,7 @@ func NewPublishTab(repo string) *PublishTab {
 			t.chooseSession()
 		}
 	})
-	top.Append(row("Session:", t.sessionPick))
+	top.Append(row("Session", t.sessionPick))
 	t.claimLabel = gtk.NewLabel("")
 	t.claimLabel.AddCSSClass("modified")
 	t.claimLabel.SetXAlign(0)
@@ -159,84 +165,47 @@ func NewPublishTab(repo string) *PublishTab {
 	t.branchError.SetVisible(false)
 	top.Append(t.branchError)
 
-	branchGroup := group("Branch Options")
-	t.branch = gtk.NewEntry()
-	t.base = gtk.NewEntry()
-	t.base.SetText(git.DefaultBranch(repo))
-	t.base.SetWidthChars(8)
-	branchRow := row("Branch:", t.branch)
-	branchRow.Append(gtk.NewLabel("Base:"))
-	branchRow.Append(t.base)
-	branchGroup.Append(branchRow)
-	forms.Append(branchGroup)
-
-	details := group("Pull Request Details")
+	form := composer()
 	t.prLabel = gtk.NewLabel("")
+	t.prLabel.AddCSSClass("dim")
 	t.prLabel.SetXAlign(0)
-	t.prLabel.SetWrap(true)
+	t.prLabel.SetEllipsize(pango.EllipsizeEnd)
 	t.prLabel.SetVisible(false)
 	t.title = gtk.NewEntry()
 	t.title.SetPlaceholderText("e.g. ui/player: add a sleep timer")
 	t.title.SetTooltipText("The first commit names the PR. Follow-up commits keep the PR title. Leave empty to retry existing commits.")
-	titleRow := row("Commit:", t.title)
-	t.body = gtk.NewTextView()
-	t.body.SetWrapMode(gtk.WrapWordChar)
-	t.body.SetTopMargin(6)
-	t.body.SetLeftMargin(6)
-	bodyScroll := gtk.NewScrolledWindow()
-	bodyScroll.SetChild(t.body)
-	bodyScroll.SetMinContentHeight(50)
-	bodyScroll.AddCSSClass("card")
-	// GtkTextView has no placeholder; a label shows through while the body is empty.
-	placeholder := gtk.NewLabel("Description (optional markdown)...")
-	placeholder.AddCSSClass("dim")
-	placeholder.SetHAlign(gtk.AlignStart)
-	placeholder.SetVAlign(gtk.AlignStart)
-	placeholder.SetMarginStart(8)
-	placeholder.SetMarginTop(6)
-	placeholder.SetCanTarget(false)
-	bodyBox := gtk.NewOverlay()
-	bodyBox.SetChild(bodyScroll)
-	bodyBox.AddOverlay(placeholder)
-	details.Append(t.prLabel)
-	details.Append(titleRow)
-	details.Append(bodyBox)
-	forms.Append(details)
-
-	options := group("Options")
+	var body gtk.Widgetter
+	t.body, body = textArea("Description (optional markdown)…")
+	t.branch = gtk.NewEntry()
+	t.branch.SetHExpand(true)
+	t.base = gtk.NewEntry()
+	t.base.SetText(git.DefaultBranch(repo))
+	t.base.SetWidthChars(8)
+	branchRow := gtk.NewBox(gtk.OrientationHorizontal, 8)
+	branchRow.Append(gtk.NewLabel("Branch"))
+	branchRow.Append(t.branch)
+	branchRow.Append(gtk.NewLabel("onto"))
+	branchRow.Append(t.base)
+	t.checkMode = gtk.NewDropDownFromStrings([]string{"Focused", "Full", "None"})
+	t.checkMode.SetTooltipText("Focused runs the checks for what changed, Full the full check command (--full), None commits and publishes without formatting, generation or local checks (--instant)")
 	t.autoMerge = gtk.NewCheckButtonWithLabel("Auto-merge")
 	t.autoMerge.SetActive(appConfig.DefaultAutoMerge)
-	t.full = gtk.NewCheckButtonWithLabel("Full checks (--full)")
-	t.full.SetTooltipText("Run the full check command instead of the focused checks")
-	options.Append(t.autoMerge)
-	t.instant = gtk.NewCheckButtonWithLabel("No checks (--instant)")
-	t.instant.SetTooltipText("Commit and publish without formatting, generation or local checks")
-	// A publish takes one check mode.
-	for _, pair := range [][2]*gtk.CheckButton{{t.full, t.instant}, {t.instant, t.full}} {
-		pair[0].ConnectToggled(func() {
-			if pair[0].Active() {
-				pair[1].SetActive(false)
-			}
-		})
-	}
-	options.Append(t.full)
-	options.Append(t.instant)
-	forms.Append(options)
-	forms.Append(t.queue.Root)
-	forms.Append(t.branches.Root)
-	forms.Append(t.workspaces.Root)
+	t.action = actionButton("Publish PR", "Resume PR", "Publishing…")
+	actionRow := gtk.NewBox(gtk.OrientationHorizontal, 8)
+	actionRow.Append(gtk.NewLabel("Checks"))
+	actionRow.Append(t.checkMode)
+	actionRow.Append(t.autoMerge)
+	actionRow.Append(spacer())
+	actionRow.Append(t.action)
+	form.Append(t.prLabel)
+	form.Append(t.title)
+	form.Append(body)
+	form.Append(branchRow)
+	form.Append(actionRow)
 
-	formsScroll := gtk.NewScrolledWindow()
-	formsScroll.SetChild(forms)
-	formsScroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
-	formsScroll.SetMinContentHeight(200)
-	left := gtk.NewPaned(gtk.OrientationVertical)
-	margins(left, 8)
-	left.SetStartChild(top)
-	left.SetEndChild(formsScroll)
-	left.SetShrinkStartChild(false)
-	left.SetShrinkEndChild(false)
-	left.SetResizeEndChild(false)
+	left := gtk.NewBox(gtk.OrientationVertical, 0)
+	left.Append(top)
+	left.Append(form)
 
 	right := gtk.NewBox(gtk.OrientationVertical, 6)
 	right.SetMarginStart(8)
@@ -263,8 +232,10 @@ func NewPublishTab(repo string) *PublishTab {
 	right.Append(t.banner)
 	t.bottom = gtk.NewNotebook()
 	t.bottom.AppendPage(t.checks.Root, gtk.NewLabel("PR Checks"))
+	t.branchTab = gtk.NewLabel("Branches")
+	t.bottom.AppendPage(t.branchPage(), t.branchTab)
 	t.bottom.AppendPage(t.term.Root, gtk.NewLabel("Terminal Log"))
-	t.term.OnShow = func() { t.bottom.SetCurrentPage(1) }
+	t.term.OnShow = t.showLog
 	rightSplit := gtk.NewPaned(gtk.OrientationVertical)
 	rightSplit.SetStartChild(t.diff.Root)
 	rightSplit.SetEndChild(t.bottom)
@@ -283,7 +254,7 @@ func NewPublishTab(repo string) *PublishTab {
 		t.showFiles(chosen)
 	}
 	t.files.OnChecked = t.updateButton
-	t.files.Button.ConnectClicked(t.clicked)
+	t.action.ConnectClicked(t.clicked)
 	t.diff.OnSaved = func(path string) { t.RefreshFiles(); t.showFiles([]string{path}) }
 	whenEdited(t.branch, &t.lastBranch, t.Refresh)
 	whenEdited(t.base, &t.lastBase, t.RefreshFiles)
@@ -291,13 +262,9 @@ func NewPublishTab(repo string) *PublishTab {
 	for _, entry := range []*gtk.Entry{t.branch, t.base, t.title} {
 		entry.ConnectChanged(t.updateButton)
 	}
-	t.body.Buffer().ConnectChanged(func() {
-		placeholder.SetVisible(t.body.Buffer().CharCount() == 0)
-		t.updateButton()
-	})
-	for _, check := range []*gtk.CheckButton{t.autoMerge, t.full, t.instant} {
-		check.ConnectToggled(t.updateButton)
-	}
+	t.body.Buffer().ConnectChanged(t.updateButton)
+	t.autoMerge.ConnectToggled(t.updateButton)
+	t.checkMode.NotifyProperty("selected", t.updateButton)
 	t.checks.OnChecks = func(number int, checks []daemon.Check) {
 		if len(checks) > 0 && t.stage != "failed" && (!t.term.Runner.Running() || number == t.published) {
 			t.showStage("remote", false)
@@ -327,123 +294,82 @@ func NewPublishTab(repo string) *PublishTab {
 	return t
 }
 
-// showQueue lists the checkout's queued publishes, each with what it waits for and a Cancel
-// button that takes it out of the queue; its edits stay here.
+// showQueue follows the daemon's queued publishes of this checkout on the Branches page.
 func (t *PublishTab) showQueue(state daemon.State) {
 	cwd := t.repo
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
-	var waiting []*daemon.Schedule
+	t.waiting = nil
 	for _, s := range state.Schedules {
 		if s.Branch != "" && s.Job.Cwd == cwd && s.Status == "waiting" {
-			waiting = append(waiting, s)
+			t.waiting = append(t.waiting, s)
 		}
 	}
-	var shown strings.Builder
-	for _, s := range waiting {
-		fmt.Fprintf(&shown, "%s %s %s\n", s.ID, s.Branch, s.Message)
-	}
-	t.queue.set(shown.String(), func() {
-		for _, s := range waiting {
-			label := gtk.NewLabel(s.Branch + ": " + s.Message)
-			label.SetXAlign(0)
-			label.SetHExpand(true)
-			label.SetWrap(true)
-			label.SetWrapMode(pango.WrapWordChar)
-			label.AddCSSClass("modified")
-			cancel := gtk.NewButtonWithLabel("Cancel")
-			cancel.AddCSSClass("flat")
-			id := s.ID
-			cancel.ConnectClicked(func() {
-				if _, err := client.Request(daemon.Request{Op: "cancel", ID: id}); err != nil {
-					alert(t.Root, "Cancel Queued Publish", err.Error())
-				}
-			})
-			line := gtk.NewBox(gtk.OrientationHorizontal, 6)
-			line.Append(label)
-			line.Append(cancel)
-			t.queue.rows.Append(line)
-		}
-	})
-	t.queue.Root.SetVisible(len(waiting) > 0)
+	t.showBranchList()
 }
 
-// listGroup is a titled section whose rows are replaced as a whole when what they show changes.
-type listGroup struct {
-	Root, rows *gtk.Box
-	shown      string
+// branchPage builds the Branches page; showBranchList fills it.
+func (t *PublishTab) branchPage() gtk.Widgetter {
+	t.branchRows = gtk.NewBox(gtk.OrientationVertical, 4)
+	margins(t.branchRows, 8)
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetChild(t.branchRows)
+	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	scroll.SetVExpand(true)
+	return scroll
 }
 
-func newListGroup(title string) *listGroup {
-	g := &listGroup{Root: group(title), rows: gtk.NewBox(gtk.OrientationVertical, 4)}
-	g.Root.Append(g.rows)
-	return g
+// branchRow is one row of the Branches page: the name, a state pill, details and its button.
+type branchRow struct {
+	name, state, pill, detail, tooltip string
+	action                             string
+	run                                func()
 }
 
-// set rebuilds the rows with build unless shown, which sums them up, is what they show already.
-func (g *listGroup) set(shown string, build func()) {
-	if shown == g.shown {
-		return
-	}
-	g.shown = shown
-	for child := g.rows.FirstChild(); child != nil; child = g.rows.FirstChild() {
-		g.rows.Remove(child)
-	}
-	build()
-}
-
-// listRow is a row of a list group: its text, with details dimmed after it, and a button.
-func listRow(text, details, tooltip string, button *gtk.Button) *gtk.Box {
-	label := gtk.NewLabel(text)
-	label.SetXAlign(0)
-	label.SetEllipsize(3)
-	label.SetTooltipText(tooltip)
-	line := gtk.NewBox(gtk.OrientationHorizontal, 6)
-	line.Append(label)
-	if details != "" {
-		dim := gtk.NewLabel(details)
-		dim.AddCSSClass("dim")
-		dim.SetXAlign(0)
-		dim.SetEllipsize(3)
-		dim.SetTooltipText(tooltip)
-		line.Append(dim)
-	}
-	spacer := gtk.NewBox(gtk.OrientationHorizontal, 0)
-	spacer.SetHExpand(true)
-	button.AddCSSClass("flat")
-	line.Append(spacer)
-	line.Append(button)
-	return line
-}
-
-// showBranches lists the checkout's open branches, each with a button that targets it, and the
-// checkouts the app can run from: this one and each session workspace.
-func (t *PublishTab) showBranches(open, parked []publish.Branch, workspaces []string) {
-	t.branches.set(fmt.Sprint(open, parked), func() {
-		for _, b := range open {
-			state := "prepared, not pushed"
-			switch {
-			case b.Queued():
-				state = "queued behind " + strings.Join(b.Behind, ", ")
-			case b.Pushed:
-				state = "published"
+// showBranchList lists the open branches with their state, the queued publishes and the parked
+// changes, each with what can be done to it, and rebuilds the rows only when they changed.
+func (t *PublishTab) showBranchList() {
+	var rows []branchRow
+	listed := map[string]bool{}
+	cancel := func(id string) func() {
+		return func() {
+			if _, err := client.Request(daemon.Request{Op: "cancel", ID: id}); err != nil {
+				alert(t.Root, "Cancel Queued Publish", err.Error())
 			}
-			use := gtk.NewButtonWithLabel("Use")
-			use.SetTooltipText("Publish to this branch")
-			name := b.Name
-			use.ConnectClicked(func() {
-				t.branch.SetText(name)
-				t.Refresh()
-			})
-			t.branches.rows.Append(listRow(b.Name, state+" · "+fileCount(b.Files), strings.Join(b.Files, "\n"), use))
 		}
-		for _, b := range parked {
-			unpark := gtk.NewButtonWithLabel("Unpark")
-			unpark.SetTooltipText("Put its edits back into the shared checkout, uncommitted")
-			name := b.Name
-			unpark.ConnectClicked(func() {
-				unpark.SetSensitive(false)
+	}
+	use := func(name string) func() {
+		return func() {
+			t.branch.SetText(name)
+			t.Refresh()
+		}
+	}
+	for _, b := range t.open {
+		listed[b.Name] = true
+		r := branchRow{name: b.Name, detail: fileCount(b.Files), tooltip: strings.Join(b.Files, "\n"), action: "Use", run: use(b.Name)}
+		i := slices.IndexFunc(t.waiting, func(s *daemon.Schedule) bool { return s.Branch == b.Name })
+		switch {
+		case i >= 0:
+			r.state, r.pill, r.detail, r.action, r.run = "Queued", "waiting", t.waiting[i].Message, "Cancel", cancel(t.waiting[i].ID)
+		case b.Queued():
+			r.state, r.pill, r.detail = "Queued", "waiting", "behind "+strings.Join(b.Behind, ", ")+" · "+r.detail
+		case b.Pushed:
+			r.state, r.pill = "Published", "success"
+		default:
+			r.state, r.pill = "Not pushed", "idle"
+		}
+		rows = append(rows, r)
+	}
+	for _, s := range t.waiting {
+		if !listed[s.Branch] {
+			rows = append(rows, branchRow{name: s.Branch, state: "Queued", pill: "waiting", detail: s.Message, action: "Cancel", run: cancel(s.ID)})
+		}
+	}
+	for _, b := range t.parked {
+		name := b.Name
+		rows = append(rows, branchRow{name: name, state: "Parked", pill: "parked", detail: fileCount(b.Files),
+			tooltip: strings.Join(b.Files, "\n"), action: "Unpark", run: func() {
 				go func() {
 					err := publish.Unpark(t.repo, name)
 					glib.IdleAdd(func() {
@@ -453,17 +379,68 @@ func (t *PublishTab) showBranches(open, parked []publish.Branch, workspaces []st
 						t.Refresh()
 					})
 				}()
-			})
-			t.branches.rows.Append(listRow(b.Name, "parked · "+fileCount(b.Files), strings.Join(b.Files, "\n"), unpark))
-		}
-	})
-	t.branches.Root.SetVisible(len(open)+len(parked) > 0)
+			}})
+	}
+	if len(rows) > 0 {
+		t.branchTab.SetText(fmt.Sprintf("Branches (%d)", len(rows)))
+	} else {
+		t.branchTab.SetText("Branches")
+	}
+	var shown strings.Builder
+	for _, r := range rows {
+		fmt.Fprintln(&shown, r.name, r.state, r.detail, r.tooltip, r.action)
+	}
+	if shown.String() == t.branchShown && t.branchRows.FirstChild() != nil {
+		return
+	}
+	t.branchShown = shown.String()
+	for child := t.branchRows.FirstChild(); child != nil; child = t.branchRows.FirstChild() {
+		t.branchRows.Remove(child)
+	}
+	if len(rows) == 0 {
+		empty := gtk.NewLabel("No open, queued or parked branches")
+		empty.AddCSSClass("dim")
+		empty.SetXAlign(0)
+		t.branchRows.Append(empty)
+		return
+	}
+	for _, r := range rows {
+		line := gtk.NewBox(gtk.OrientationHorizontal, 10)
+		line.SetTooltipText(r.tooltip)
+		name := gtk.NewLabel(r.name)
+		name.AddCSSClass("monospace")
+		name.SetEllipsize(pango.EllipsizeMiddle)
+		name.SetMaxWidthChars(40)
+		pill := newPill()
+		setPill(pill, r.state, r.pill)
+		detail := gtk.NewLabel(r.detail)
+		detail.AddCSSClass("dim")
+		detail.SetXAlign(0)
+		detail.SetHExpand(true)
+		detail.SetEllipsize(pango.EllipsizeEnd)
+		button := gtk.NewButtonWithLabel(r.action)
+		button.AddCSSClass("flat")
+		run := r.run
+		button.ConnectClicked(func() {
+			button.SetSensitive(false)
+			run()
+		})
+		line.Append(name)
+		line.Append(pill)
+		line.Append(detail)
+		line.Append(button)
+		t.branchRows.Append(line)
+	}
+}
 
-	checkouts := [][2]string{{"Shared checkout", t.repo}}
+// showCheckouts records the checkouts the app can run from, this one and each session
+// workspace, and closes the Run page of a workspace that was removed.
+func (t *PublishTab) showCheckouts(workspaces []string) {
+	t.checkouts = [][2]string{{"Shared checkout", t.repo}}
 	live := map[string]bool{t.repo: true}
 	for _, name := range workspaces {
 		path := publish.WorkspacePath(t.repo, name)
-		checkouts = append(checkouts, [2]string{"Workspace " + name, path})
+		t.checkouts = append(t.checkouts, [2]string{"Workspace " + name, path})
 		live[path] = true
 	}
 	for path := range t.runs {
@@ -471,15 +448,42 @@ func (t *PublishTab) showBranches(open, parked []publish.Branch, workspaces []st
 			t.closeRun(path) // its workspace was removed
 		}
 	}
-	t.workspaces.set(fmt.Sprint(checkouts), func() {
-		for _, checkout := range checkouts {
-			run := gtk.NewButtonWithLabel("Run")
-			run.SetTooltipText("Build the devel app from here and replace the running one once it builds, as the r command does")
-			title, path := checkout[0], checkout[1]
-			run.ConnectClicked(func() { t.run(title, path) })
-			t.workspaces.rows.Append(listRow(title, "", path, run))
+}
+
+// fillRunMenu lists the checkouts in the header's Run menu, marking where the app runs.
+func (t *PublishTab) fillRunMenu(box *gtk.Box, popover *gtk.Popover) {
+	for child := box.FirstChild(); child != nil; child = box.FirstChild() {
+		box.Remove(child)
+	}
+	heading := gtk.NewLabel("Run the devel app from")
+	heading.AddCSSClass("dim")
+	heading.SetXAlign(0)
+	heading.SetMarginStart(8)
+	heading.SetMarginBottom(4)
+	box.Append(heading)
+	for _, checkout := range t.checkouts {
+		title, path := checkout[0], checkout[1]
+		content := gtk.NewBox(gtk.OrientationHorizontal, 8)
+		content.Append(gtk.NewImageFromIconName("media-playback-start-symbolic"))
+		label := gtk.NewLabel(title)
+		label.SetXAlign(0)
+		label.SetHExpand(true)
+		content.Append(label)
+		if page, ok := t.runs[path]; ok && page.Runner.Running() {
+			running := gtk.NewLabel("running")
+			running.AddCSSClass("added")
+			content.Append(running)
 		}
-	})
+		item := gtk.NewButton()
+		item.AddCSSClass("flat")
+		item.SetChild(content)
+		item.SetTooltipText("Build the devel app from " + path + " and replace the running one once it builds, as the r command does")
+		item.ConnectClicked(func() {
+			popover.Popdown()
+			t.run(title, path)
+		})
+		box.Append(item)
+	}
 }
 
 func fileCount(files []string) string {
@@ -514,7 +518,7 @@ func (t *PublishTab) run(title, path string) {
 		t.runs[path] = page
 		page.Runner.Attach()
 	}
-	t.bottom.SetCurrentPage(1)
+	t.showLog()
 	page.show()
 	if page.Runner.Running() {
 		next := runKeys[0]
@@ -664,7 +668,9 @@ func (t *PublishTab) showRead(r publishRead) {
 	t.owners = r.owners
 	t.showSessions(r.ownersErr)
 	t.files.SetFiles(t.shown, t.sessionFiles())
-	t.showBranches(r.open, r.parked, r.workspaces)
+	t.open, t.parked = r.open, r.parked
+	t.showBranchList()
+	t.showCheckouts(r.workspaces)
 	if t.left == "" {
 		t.files.Title.SetText(fmt.Sprintf("Uncommitted (%d)", len(t.shown)))
 	}
@@ -996,8 +1002,12 @@ func (t *PublishTab) clearPR() {
 
 func (t *PublishTab) setPRLabel(title string) {
 	t.prLabel.SetText("PR: " + title)
+	t.prLabel.SetTooltipText(title)
 	t.prLabel.SetVisible(title != "")
 }
+
+// showLog shows the Terminal Log page.
+func (t *PublishTab) showLog() { t.bottom.SetCurrentPage(t.bottom.PageNum(t.term.Root)) }
 
 // prTitle is the PR's known title, or "".
 func (t *PublishTab) prTitle() string {
@@ -1036,7 +1046,7 @@ func (t *PublishTab) form() publishForm {
 	return publishForm{
 		Branch: strings.TrimSpace(t.branch.Text()), Base: strings.TrimSpace(t.base.Text()),
 		Title: strings.TrimSpace(t.title.Text()), Body: t.bodyText(), BodyModified: t.body.Buffer().Modified(),
-		AutoMerge: t.autoMerge.Active(), Full: t.full.Active(), Instant: t.instant.Active(),
+		AutoMerge: t.autoMerge.Active(), Full: t.checkMode.Selected() == 1, Instant: t.checkMode.Selected() == 2,
 	}
 }
 
@@ -1053,8 +1063,14 @@ func (t *PublishTab) restoreForm() {
 	t.title.SetText(p.Title)
 	t.setBody(p.Body, p.BodyModified)
 	t.autoMerge.SetActive(p.AutoMerge)
-	t.full.SetActive(p.Full)
-	t.instant.SetActive(p.Instant)
+	switch {
+	case p.Full:
+		t.checkMode.SetSelected(1)
+	case p.Instant:
+		t.checkMode.SetSelected(2)
+	default:
+		t.checkMode.SetSelected(0)
+	}
 }
 
 func (t *PublishTab) pending() (pendingPublish, bool) {
@@ -1090,7 +1106,7 @@ func (t *PublishTab) completePending(p pendingPublish) {
 }
 
 func (t *PublishTab) updateButton() {
-	b := t.files.Button
+	b := t.action
 	b.SetSensitive(true)
 	_, resumable := t.resumable()
 	switch {
@@ -1112,7 +1128,7 @@ func (t *PublishTab) showStage(stage string, force bool) {
 		if stage == "remote" {
 			t.bottom.SetCurrentPage(0)
 		} else {
-			t.bottom.SetCurrentPage(1)
+			t.showLog()
 		}
 	}
 }
