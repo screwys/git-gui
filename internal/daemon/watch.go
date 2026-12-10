@@ -37,7 +37,7 @@ const prFragment = `fragment pr on PullRequest {
 
 const checksFragment = `fragment checks on Commit { statusCheckRollup { contexts(first: 100) { nodes {
   __typename
-  ... on CheckRun { name status conclusion detailsUrl startedAt completedAt steps(first: 1) { totalCount } }
+  ... on CheckRun { id name status conclusion detailsUrl startedAt completedAt }
   ... on StatusContext { context state targetUrl startedAt: createdAt }
 } } } }`
 
@@ -82,19 +82,18 @@ type Check struct {
 
 // CheckNode is a check as GitHub lists it, in GraphQL and in `gh pr view --json statusCheckRollup`.
 type CheckNode struct {
-	Typename    string `json:"__typename"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	Conclusion  string `json:"conclusion"`
-	DetailsURL  string `json:"detailsUrl"`
-	StartedAt   string `json:"startedAt"`
-	CompletedAt string `json:"completedAt"`
-	Context     string `json:"context"`
-	State       string `json:"state"`
-	TargetURL   string `json:"targetUrl"`
-	Steps       *struct {
-		TotalCount int `json:"totalCount"`
-	} `json:"steps"`
+	Typename    string                    `json:"__typename"`
+	ID          string                    `json:"id"`
+	Name        string                    `json:"name"`
+	Status      string                    `json:"status"`
+	Conclusion  string                    `json:"conclusion"`
+	DetailsURL  string                    `json:"detailsUrl"`
+	StartedAt   string                    `json:"startedAt"`
+	CompletedAt string                    `json:"completedAt"`
+	Context     string                    `json:"context"`
+	State       string                    `json:"state"`
+	TargetURL   string                    `json:"targetUrl"`
+	Steps       *struct{ TotalCount int } `json:"steps"`
 }
 
 // Check gives check runs and commit statuses one shape.
@@ -107,6 +106,49 @@ func (n CheckNode) Check() Check {
 		c.Status, c.Conclusion = "COMPLETED", n.State
 	}
 	return c
+}
+
+// stepsQuery counts the steps of check runs. Asked in the polled queries, steps costs a point for
+// every check run of every PR, which spends the hourly rate limit in minutes.
+const stepsQuery = `query($ids: [ID!]!) { nodes(ids: $ids) { ... on CheckRun { id steps(first: 1) { totalCount } } } }`
+
+// countSteps reads the steps of the cancelled check runs in rollups: one cancelled before its
+// first step never got a runner.
+func (d *daemon) countSteps(ctx context.Context, rollups []*checkRollup) error {
+	cancelled := map[string][]*CheckNode{}
+	var ids []string
+	for _, r := range rollups {
+		if r == nil {
+			continue
+		}
+		for i := range r.Contexts.Nodes {
+			if n := &r.Contexts.Nodes[i]; n.Typename == "CheckRun" && n.Conclusion == "CANCELLED" {
+				if cancelled[n.ID] == nil {
+					ids = append(ids, n.ID)
+				}
+				cancelled[n.ID] = append(cancelled[n.ID], n)
+			}
+		}
+	}
+	for len(ids) > 0 {
+		batch := ids[:min(len(ids), 100)]
+		ids = ids[len(batch):]
+		var result struct {
+			Nodes []struct {
+				ID    string
+				Steps *struct{ TotalCount int }
+			}
+		}
+		if err := d.graphql(ctx, stepsQuery, map[string]any{"ids": batch}, &result); err != nil {
+			return err
+		}
+		for _, run := range result.Nodes {
+			for _, n := range cancelled[run.ID] {
+				n.Steps = run.Steps
+			}
+		}
+	}
+	return nil
 }
 
 // checkRollup is a commit's checks as the checks fragment reads them.
@@ -221,6 +263,21 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 		if other.PullRequest.State == "OPEN" && !listed {
 			nodes = append(nodes, other.PullRequest)
 		}
+	}
+	var rollups []*checkRollup
+	for _, node := range nodes {
+		if node.Repository.Retry == nil {
+			continue
+		}
+		for _, commit := range node.Commits.Nodes {
+			rollups = append(rollups, commit.Commit.StatusCheckRollup)
+		}
+		if entry := node.MergeQueueEntry; entry != nil && entry.HeadCommit != nil {
+			rollups = append(rollups, entry.HeadCommit.StatusCheckRollup)
+		}
+	}
+	if err := d.countSteps(ctx, rollups); err != nil {
+		return err
 	}
 	d.mu.Lock()
 	previous := append(append([]PR{}, d.state.PRs...), d.state.Leaving...)

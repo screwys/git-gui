@@ -93,19 +93,31 @@ func (d *daemon) watchPushes(ctx context.Context) error {
 	if err := d.graphql(ctx, "query {\n"+query+"}\n"+checksFragment, nil, &result); err != nil {
 		return err
 	}
+	type pushNode struct {
+		Retry  *struct{ Oid string }
+		Object *struct {
+			MessageHeadline   string
+			URL               string
+			StatusCheckRollup *checkRollup
+		}
+	}
+	nodes := make([]pushNode, len(follow))
+	var rollups []*checkRollup
+	for i := range follow {
+		node := &nodes[i]
+		if json.Unmarshal(result[fmt.Sprintf("p%d", i)], node) == nil && node.Object != nil && node.Retry != nil {
+			rollups = append(rollups, node.Object.StatusCheckRollup)
+		}
+	}
+	if err := d.countSteps(ctx, rollups); err != nil {
+		return err
+	}
 	var notices [][3]string
 	var passed []string
 	d.mu.Lock()
 	for i, followed := range follow {
-		var node struct {
-			Retry  *struct{ Oid string }
-			Object *struct {
-				MessageHeadline   string
-				URL               string
-				StatusCheckRollup *checkRollup
-			}
-		}
-		if json.Unmarshal(result[fmt.Sprintf("p%d", i)], &node) != nil || node.Object == nil {
+		node := nodes[i]
+		if node.Object == nil {
 			continue
 		}
 		index := slices.IndexFunc(d.state.Pushes, func(p *Push) bool {
