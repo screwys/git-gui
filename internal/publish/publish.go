@@ -507,10 +507,13 @@ func Publish(dir string, o Options) (Result, error) {
 		number = openPR(root, slug, branch)
 	}
 	if number == 0 {
-		if err := ghRun(root, "pr", "create", "--repo", slug, "--base", o.Base, "--head", branch, "--title", prTitle, "--body", o.Body); err != nil {
-			return result, err
+		// gh prints the new PR's URL; GitHub's PR list may not show the PR yet.
+		url, err := ghOut(root, "pr", "create", "--repo", slug, "--base", o.Base, "--head", branch, "--title", prTitle, "--body", o.Body)
+		if err != nil {
+			return result, fmt.Errorf("gh pr create: %w", err)
 		}
-		number = openPR(root, slug, branch)
+		fmt.Println(url)
+		number, _ = strconv.Atoi(filepath.Base(url))
 		// git-gui-daemon notifies about the PR's checks, conflicts and merge, so GitHub's own
 		// notifications to its author are dropped; a mention still notifies.
 		if number != 0 {
