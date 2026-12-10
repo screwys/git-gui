@@ -502,7 +502,7 @@ func Publish(dir string, o Options) (Result, error) {
 		_ = gitRun(root, nil, "update-ref", pullRefs+strconv.Itoa(o.PR), sha)
 	}
 
-	number := o.PR
+	number, opened := o.PR, false
 	if number == 0 {
 		number = openPR(root, slug, branch)
 	}
@@ -514,13 +514,7 @@ func Publish(dir string, o Options) (Result, error) {
 		}
 		fmt.Println(url)
 		number, _ = strconv.Atoi(filepath.Base(url))
-		// git-gui-daemon notifies about the PR's checks, conflicts and merge, so GitHub's own
-		// notifications to its author are dropped; a mention still notifies.
-		if number != 0 {
-			if err := unsubscribe(root, slug, number); err != nil {
-				fmt.Println("Still subscribed to the PR:", err)
-			}
-		}
+		opened = true
 	} else if o.BodySet && o.PR == 0 {
 		_ = ghRun(root, "pr", "edit", strconv.Itoa(number), "--repo", slug, "--body", o.Body)
 	}
@@ -535,6 +529,14 @@ func Publish(dir string, o Options) (Result, error) {
 	if o.AutoMerge && (o.PR == 0 || pr.AutoMergeRequest == nil) {
 		if err := ghRun(root, "pr", "merge", strconv.Itoa(number), "--repo", slug, "--auto"); err != nil {
 			fmt.Println("Auto-merge not enabled:", err)
+		}
+	}
+	// git-gui-daemon notifies about the PR's checks, conflicts and merge, so GitHub's own
+	// notifications to its author are dropped; a mention still notifies. Enabling auto-merge
+	// subscribes, so this comes after it.
+	if opened {
+		if err := unsubscribe(root, slug, number); err != nil {
+			fmt.Println("Still subscribed to the PR:", err)
 		}
 	}
 	fmt.Printf("Published PR #%d: %s\n", number, result.URL)
