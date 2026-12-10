@@ -41,6 +41,7 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
   you about it only when you are mentioned.
 - `git-gui admin-merge NUMBER` lands a PR now, past its checks and the merge queue, for when a
   runner is down: it takes the PR out of the queue if it is in it, then merges it as an administrator.
+  The PR Checks view's Admin Merge button does the same for the PR it shows.
 - `git-gui wait-push` follows the checks of a commit pushed straight to a branch: it notifies you
   and exits once they fail or pass.
 

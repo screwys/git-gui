@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -41,6 +42,7 @@ type ChecksView struct {
 	title    *gtk.Label
 	pill     *gtk.Label
 	open     *gtk.Button
+	admin    *gtk.Button
 	progress *gtk.ProgressBar
 	grid     *gtk.Grid
 
@@ -72,10 +74,15 @@ func NewChecksView(repo string) *ChecksView {
 	v.open = gtk.NewButtonWithLabel("Open PR")
 	v.open.SetSensitive(false)
 	v.open.ConnectClicked(func() { openURL(v.URL) })
+	v.admin = gtk.NewButtonWithLabel("Admin Merge")
+	v.admin.SetTooltipText("Merge now with admin rights, past the checks and the merge queue")
+	v.admin.SetSensitive(false)
+	v.admin.ConnectClicked(v.adminMerge)
 	header.Append(v.title)
 	header.Append(v.pill)
 	header.Append(refresh)
 	header.Append(v.open)
+	header.Append(v.admin)
 	v.Root.Append(header)
 	v.progress = gtk.NewProgressBar()
 	v.Root.Append(v.progress)
@@ -122,6 +129,7 @@ func (v *ChecksView) Clear() {
 	v.title.SetText("No pull request for this branch")
 	v.title.SetTooltipText("")
 	v.open.SetSensitive(false)
+	v.admin.SetSensitive(false)
 	setPill(v.pill, "No PR", "idle")
 	config.Set("rufin_tracked_pr", nil)
 }
@@ -157,6 +165,33 @@ func (v *ChecksView) Refresh() {
 			v.apply(data.Title, data.URL, data.State, checks)
 		})
 	}()
+}
+
+// adminMerge lands the shown PR with git-gui admin-merge, for when CI cannot run: it leaves the
+// merge queue first if it is in it.
+func (v *ChecksView) adminMerge() {
+	number, repo := v.Number, v.repo
+	details := []detail{{"PR", "#" + strconv.Itoa(number) + " " + v.Title}, {"Skips", "Its checks and the merge queue"}}
+	confirm(v.Root, "Admin merge #"+strconv.Itoa(number), details, "", "", "Admin Merge", func() {
+		v.admin.SetSensitive(false)
+		go func() {
+			self, err := os.Executable()
+			var out []byte
+			if err == nil {
+				cmd := exec.Command(self, "admin-merge", strconv.Itoa(number))
+				cmd.Dir = repo
+				out, err = cmd.CombinedOutput()
+			}
+			glib.IdleAdd(func() {
+				if err != nil {
+					v.admin.SetSensitive(v.State == "OPEN")
+					alert(v.Root, "Admin merge of #"+strconv.Itoa(number)+" failed", strings.TrimSpace(string(out)+"\n"+err.Error()))
+					return
+				}
+				v.Refresh()
+			})
+		}()
+	})
 }
 
 // update shows the daemon's state of the PR. Otherwise it asks GitHub once: when fetch is set,
@@ -214,6 +249,7 @@ func (v *ChecksView) showHeader() {
 	v.title.SetText(text)
 	v.title.SetTooltipText(text)
 	v.open.SetSensitive(v.URL != "")
+	v.admin.SetSensitive(v.State == "OPEN")
 	if saved := (trackedPR{strconv.Itoa(v.Number), v.Title, v.URL, v.State}); saved != v.saved {
 		v.saved = saved
 		config.Set("rufin_tracked_pr", saved)

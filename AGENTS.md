@@ -182,7 +182,8 @@ while testing against real repositories.
 - A PR `publish` opens gets `updateSubscription` UNSUBSCRIBED (`unsubscribe`): the daemon's
   notices replace GitHub's, and mentions still notify.
 - `git-gui admin-merge N` (`tasks/adminmerge.go`) dequeues a queued PR (`dequeuePullRequest`; gh
-  refuses `--admin` on one in the queue and cannot dequeue) and runs `gh pr merge --admin --merge`.
+  refuses `--admin` on one in the queue and cannot dequeue) and runs `gh pr merge --admin --merge`. The
+  checks view's Admin Merge button (`ChecksView.adminMerge`) runs it after a confirmation.
 - `git-gui wait-push`, which agents run in the background after pushing straight to a branch
   (nocblue), sends `follow_push`; the daemon queries that commit's checks every pass (10 s) in a
   second query until they finish, keeps it in `pushes[]` (one per repo and branch, a newer push
