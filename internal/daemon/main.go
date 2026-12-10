@@ -85,7 +85,7 @@ type daemon struct {
 	notified  map[string]bool
 	syncError map[string]string
 	wake      chan struct{}
-	pruned    time.Time   // when jj's operation logs were last pruned
+	pruned    time.Time   // when the jobs and jj's operation logs were last pruned
 	built     time.Time   // when the build directories were last pruned
 	pruning   atomic.Bool // a build prune is running
 }
@@ -117,11 +117,12 @@ func (d *daemon) pass(ctx context.Context) error {
 			}
 		}()
 	}
-	// Once a day jj's operation log loses the operations older than a week, once no publish or
-	// tool call runs.
+	// Once a day each command slot keeps its newest jobs, and jj's operation log loses the
+	// operations older than a week, once no publish or tool call runs.
 	if time.Since(d.pruned) > 24*time.Hour {
 		d.pruned = time.Now()
 		go func() {
+			pruneJobs()
 			for _, checkout := range checkouts {
 				for try := 0; try < 120 && !publish.PruneOperations(checkout); try++ {
 					time.Sleep(time.Minute)

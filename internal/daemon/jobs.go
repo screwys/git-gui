@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -92,6 +94,33 @@ func Alive(p *Proc) bool { return p != nil && p.Identity != "" && ProcessIdentit
 // JobRunning reports whether a job has not ended and its supervisor or command is alive.
 func JobRunning(record Record) bool {
 	return record.ExitCode == nil && (Alive(&Proc{record.Pid, record.Identity}) || Alive(record.Child))
+}
+
+// keepJobs is how many jobs each command slot keeps, its newest; History lists them.
+const keepJobs = 20
+
+// pruneJobs deletes each slot's jobs past its newest keepJobs, never one still running.
+func pruneJobs() {
+	paths, _ := filepath.Glob(filepath.Join(JobsRoot(), "*", "job.json"))
+	type job struct {
+		dir    string
+		record Record
+	}
+	slots := map[[2]string][]job{}
+	for _, path := range paths {
+		if record, err := ReadRecord(path); err == nil {
+			slot := [2]string{record.Cwd, record.Key}
+			slots[slot] = append(slots[slot], job{filepath.Dir(path), record})
+		}
+	}
+	for _, jobs := range slots {
+		slices.SortFunc(jobs, func(a, b job) int { return cmp.Compare(b.record.StartedAt, a.record.StartedAt) })
+		for _, j := range jobs[min(len(jobs), keepJobs):] {
+			if !JobRunning(j.record) {
+				_ = os.RemoveAll(j.dir)
+			}
+		}
+	}
 }
 
 // startJob writes the job record and starts its supervisor, unless the same command slot is busy.

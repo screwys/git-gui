@@ -12,8 +12,8 @@ A GTK4 command center GUI + daemon for git operations, extremely personal as is 
   `master`; build and install the Android app.
 - Other projects: commit and push with a rebase onto the remote, tag and publish GitHub releases,
   and edit RPM, Brew and Nix package lists.
-- Commands keep running when the window closes, and the window reattaches to them later. History,
-  pause, resume and cancel included.
+- Commands keep running when the window closes, and the window reattaches to them later. History
+  (the last 20 runs of each command), pause, resume and cancel included.
 - A publish whose edits build on another open PR's edits in the same files queues behind it: its
   checks run at once, and it is published once that PR merges, even with the window closed. Fixes
   to the earlier PR leave the queued edits out. A release can also wait for a PR to merge.
