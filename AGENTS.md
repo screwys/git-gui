@@ -56,7 +56,8 @@ while testing against real repositories.
 - Publish and Commit put the files above a composer (`composer`, `textArea`, `actionButton`)
   that holds no lists, so it keeps one height; the action button is as wide as its longest
   label. Publish's branches (open, queued, parked) are the Branches page beside PR Checks, and
-  the header's Run menu lists the checkouts the app can run from.
+  the header's Run split button runs the shared checkout in one click; its menu lists every
+  checkout the app can run from.
 - Every view that reads `daemon.json` registers with `onDaemonState`; the daemon replaces the file
   on every pass. Separate GIO monitors per view stopped delivering events, so keep one.
 - Each daemon pass reloads the visible tab's working tree (`tab.local`) while the window is on

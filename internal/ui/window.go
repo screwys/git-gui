@@ -59,7 +59,7 @@ type Window struct {
 	projects []*project
 	notebook *gtk.Notebook
 	buttons  map[string]*gtk.Button
-	run      *gtk.MenuButton // runs the devel app from a checkout
+	run      *adw.SplitButton // runs the devel app: the shared checkout in one click, a workspace from its menu
 }
 
 func newWindow(app *adw.Application) *Window {
@@ -110,13 +110,18 @@ func newWindow(app *adw.Application) *Window {
 		}
 	})
 	add("restart", "system-reboot-symbolic", "Restart", "Restart Server (just restart)", true, func() { w.runTool("just", "restart") })
-	w.run = gtk.NewMenuButton()
+	w.run = adw.NewSplitButton()
 	runLabel := adw.NewButtonContent()
 	runLabel.SetIconName("media-playback-start-symbolic")
 	runLabel.SetLabel("Run")
 	w.run.SetChild(runLabel)
-	w.run.SetAlwaysShowArrow(true)
-	w.run.SetTooltipText("Run the devel app from a checkout")
+	w.run.SetTooltipText("Build the devel app from the shared checkout and replace the running one once it builds, as the r command does")
+	w.run.SetDropdownTooltip("Run from a session workspace")
+	w.run.ConnectClicked(func() {
+		if p := w.active(); p.publish != nil {
+			p.publish.run(sharedCheckout, p.repo)
+		}
+	})
 	runItems := gtk.NewBox(gtk.OrientationVertical, 2)
 	margins(runItems, 6)
 	runMenu := gtk.NewPopover()

@@ -433,10 +433,13 @@ func (t *PublishTab) showBranchList() {
 	}
 }
 
+// sharedCheckout names the shared checkout among the places the app runs from.
+const sharedCheckout = "Shared checkout"
+
 // showCheckouts records the checkouts the app can run from, this one and each session
 // workspace, and closes the Run page of a workspace that was removed.
 func (t *PublishTab) showCheckouts(workspaces []string) {
-	t.checkouts = [][2]string{{"Shared checkout", t.repo}}
+	t.checkouts = [][2]string{{sharedCheckout, t.repo}}
 	live := map[string]bool{t.repo: true}
 	for _, name := range workspaces {
 		path := publish.WorkspacePath(t.repo, name)
