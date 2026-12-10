@@ -26,6 +26,8 @@ type CommitTab struct {
 	skipHook *gtk.CheckButton
 	working  []git.File
 	subject  string // the last package-edit subject filled in
+
+	reads, diffs loader // the working tree's reads and the diff's
 }
 
 // NewCommitTab builds the tab for repo.
@@ -118,11 +120,17 @@ func (t *CommitTab) FillSubject(subject string) {
 
 // Refresh reloads the working tree.
 func (t *CommitTab) Refresh() {
-	base := "HEAD"
-	if git.Head(t.repo) == "" {
-		base = git.EmptyTree
-	}
-	files, err := git.Compare(t.repo, base, git.WorkingTree, true)
+	t.term.Attach()
+	t.reads.run(func() func() func() {
+		repo := t.repo
+		return func() func() {
+			files, err := git.Compare(repo, headOrEmpty(repo), git.WorkingTree, true)
+			return func() { t.showRead(files, err) }
+		}
+	})
+}
+
+func (t *CommitTab) showRead(files []git.File, err error) {
 	if err != nil {
 		t.diff.ShowMessage("Status unavailable", err.Error())
 		return
@@ -140,7 +148,14 @@ func (t *CommitTab) Refresh() {
 	default:
 		t.showFiles(t.files.Checked())
 	}
-	t.term.Attach()
+}
+
+// headOrEmpty is HEAD, or the empty tree before the first commit.
+func headOrEmpty(repo string) string {
+	if git.Head(repo) == "" {
+		return git.EmptyTree
+	}
+	return "HEAD"
 }
 
 func (t *CommitTab) listed(path string) bool {
@@ -153,27 +168,29 @@ func (t *CommitTab) listed(path string) bool {
 }
 
 func (t *CommitTab) showFiles(paths []string) {
-	chosen := pick(t.working, paths)
-	base := "HEAD"
-	if git.Head(t.repo) == "" {
-		base = git.EmptyTree
-	}
-	text, err := git.Diff(t.repo, base, git.WorkingTree, chosen)
-	if err != nil {
-		t.diff.ShowMessage("Diff unavailable", err.Error())
-		return
-	}
-	adds, dels := totals(chosen)
-	switch {
-	case len(chosen) == 1:
-		t.diff.ShowDiff(chosen[0].Path, text, adds, dels, chosen[0].Path)
-	case len(chosen) == 0:
-		t.diff.ShowMessage("No changes selected", "")
-	case len(chosen) == len(t.working):
-		t.diff.ShowDiff(fmt.Sprintf("All Changes (%d files)", len(chosen)), text, adds, dels, "")
-	default:
-		t.diff.ShowDiff(fmt.Sprintf("%d files selected", len(chosen)), text, adds, dels, "")
-	}
+	t.diffs.run(func() func() func() {
+		chosen := pick(t.working, paths)
+		all := len(chosen) == len(t.working)
+		repo := t.repo
+		return func() func() {
+			text, err := git.Diff(repo, headOrEmpty(repo), git.WorkingTree, chosen)
+			return func() {
+				adds, dels := totals(chosen)
+				switch {
+				case err != nil:
+					t.diff.ShowMessage("Diff unavailable", err.Error())
+				case len(chosen) == 1:
+					t.diff.ShowDiff(chosen[0].Path, text, adds, dels, chosen[0].Path)
+				case len(chosen) == 0:
+					t.diff.ShowMessage("No changes selected", "")
+				case all:
+					t.diff.ShowDiff(fmt.Sprintf("All Changes (%d files)", len(chosen)), text, adds, dels, "")
+				default:
+					t.diff.ShowDiff(fmt.Sprintf("%d files selected", len(chosen)), text, adds, dels, "")
+				}
+			}
+		}
+	})
 }
 
 func (t *CommitTab) updateButton() {

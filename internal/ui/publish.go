@@ -14,6 +14,7 @@ import (
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
+	"github.com/diamondburned/gotk4/pkg/pango"
 
 	"github.com/screwys/git-gui/internal/client"
 	"github.com/screwys/git-gui/internal/config"
@@ -87,6 +88,7 @@ type PublishTab struct {
 	claimRow    *gtk.Box
 	claimLabel  *gtk.Label
 	claimButton *gtk.Button
+	claimText   *gtk.Label
 
 	working    []git.File // uncommitted changes, the selectable rows
 	shown      []git.File // every row: the branch's changes since its base, then the rest
@@ -100,6 +102,8 @@ type PublishTab struct {
 	lastBranch string
 	lastBase   string
 	submitted  publishForm
+
+	reads, diffs loader // the working tree's reads and the diff's
 }
 
 // NewPublishTab builds the tab for the Rufin checkout at repo.
@@ -107,10 +111,21 @@ func NewPublishTab(repo string) *PublishTab {
 	t := &PublishTab{repo: repo, files: NewFileList("Publish PR", true), diff: NewDiffView(repo),
 		term: NewTerminal(repo, "publish", "publish"), checks: NewChecksView(repo), queue: newListGroup("Queue"),
 		branches: newListGroup("Open Branches"), workspaces: newListGroup("Run the App"), runs: map[string]*jobPage{}}
-	left := gtk.NewBox(gtk.OrientationVertical, 8)
-	margins(left, 8)
+	// The session and its files fill the top of the left side; the forms below scroll in a pane
+	// of their own, so a group appearing or growing there never moves the file list.
+	top := gtk.NewBox(gtk.OrientationVertical, 8)
+	forms := gtk.NewBox(gtk.OrientationVertical, 8)
 	t.sessionList = gtk.NewStringList(nil)
 	t.sessionPick = gtk.NewDropDown(t.sessionList, nil)
+	// A long session title is shortened on the button, so it never widens the left side; the
+	// list shows it whole.
+	t.sessionPick.SetFactory(labelFactory(func(item *gtk.ListItem, label *gtk.Label) {
+		label.SetText(t.sessionList.String(item.Position()))
+		label.SetEllipsize(pango.EllipsizeEnd)
+	}))
+	t.sessionPick.SetListFactory(labelFactory(func(item *gtk.ListItem, label *gtk.Label) {
+		label.SetText(t.sessionList.String(item.Position()))
+	}))
 	t.sessionPick.SetHExpand(true)
 	t.sessionPick.SetTooltipText("The Claude Code session whose edits this publish takes; other sessions' hunks stay here")
 	t.sessionPick.NotifyProperty("selected", func() {
@@ -118,13 +133,17 @@ func NewPublishTab(repo string) *PublishTab {
 			t.chooseSession()
 		}
 	})
-	left.Append(row("Session:", t.sessionPick))
+	top.Append(row("Session:", t.sessionPick))
 	t.claimLabel = gtk.NewLabel("")
 	t.claimLabel.AddCSSClass("modified")
 	t.claimLabel.SetXAlign(0)
 	t.claimLabel.SetWrap(true)
+	t.claimLabel.SetWrapMode(pango.WrapWordChar)
 	t.claimLabel.SetHExpand(true)
-	t.claimButton = gtk.NewButtonWithLabel("Take Edits…")
+	t.claimButton = gtk.NewButton()
+	t.claimText = gtk.NewLabel("Take Edits…")
+	t.claimText.SetEllipsize(pango.EllipsizeEnd)
+	t.claimButton.SetChild(t.claimText)
 	t.claimButton.SetTooltipText("Give the picked session edits other sessions or none wrote, so its publish takes them")
 	t.claimButton.SetHAlign(gtk.AlignStart)
 	t.claimButton.ConnectClicked(t.claim)
@@ -132,13 +151,13 @@ func NewPublishTab(repo string) *PublishTab {
 	t.claimRow.Append(t.claimLabel)
 	t.claimRow.Append(t.claimButton)
 	t.claimRow.SetVisible(false)
-	left.Append(t.claimRow)
-	left.Append(t.files.Root)
+	top.Append(t.claimRow)
+	top.Append(t.files.Root)
 	t.branchError = gtk.NewLabel("Branch diff unavailable")
 	t.branchError.AddCSSClass("deleted")
 	t.branchError.SetXAlign(0)
 	t.branchError.SetVisible(false)
-	left.Append(t.branchError)
+	top.Append(t.branchError)
 
 	branchGroup := group("Branch Options")
 	t.branch = gtk.NewEntry()
@@ -149,7 +168,7 @@ func NewPublishTab(repo string) *PublishTab {
 	branchRow.Append(gtk.NewLabel("Base:"))
 	branchRow.Append(t.base)
 	branchGroup.Append(branchRow)
-	left.Append(branchGroup)
+	forms.Append(branchGroup)
 
 	details := group("Pull Request Details")
 	t.prLabel = gtk.NewLabel("")
@@ -182,7 +201,7 @@ func NewPublishTab(repo string) *PublishTab {
 	details.Append(t.prLabel)
 	details.Append(titleRow)
 	details.Append(bodyBox)
-	left.Append(details)
+	forms.Append(details)
 
 	options := group("Options")
 	t.autoMerge = gtk.NewCheckButtonWithLabel("Auto-merge")
@@ -202,10 +221,22 @@ func NewPublishTab(repo string) *PublishTab {
 	}
 	options.Append(t.full)
 	options.Append(t.instant)
-	left.Append(options)
-	left.Append(t.queue.Root)
-	left.Append(t.branches.Root)
-	left.Append(t.workspaces.Root)
+	forms.Append(options)
+	forms.Append(t.queue.Root)
+	forms.Append(t.branches.Root)
+	forms.Append(t.workspaces.Root)
+
+	formsScroll := gtk.NewScrolledWindow()
+	formsScroll.SetChild(forms)
+	formsScroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	formsScroll.SetMinContentHeight(200)
+	left := gtk.NewPaned(gtk.OrientationVertical)
+	margins(left, 8)
+	left.SetStartChild(top)
+	left.SetEndChild(formsScroll)
+	left.SetShrinkStartChild(false)
+	left.SetShrinkEndChild(false)
+	left.SetResizeEndChild(false)
 
 	right := gtk.NewBox(gtk.OrientationVertical, 6)
 	right.SetMarginStart(8)
@@ -299,41 +330,49 @@ func NewPublishTab(repo string) *PublishTab {
 // showQueue lists the checkout's queued publishes, each with what it waits for and a Cancel
 // button that takes it out of the queue; its edits stay here.
 func (t *PublishTab) showQueue(state daemon.State) {
-	t.queue.clear()
 	cwd := t.repo
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
-	shown := 0
+	var waiting []*daemon.Schedule
 	for _, s := range state.Schedules {
-		if s.Branch == "" || s.Job.Cwd != cwd || s.Status != "waiting" {
-			continue
+		if s.Branch != "" && s.Job.Cwd == cwd && s.Status == "waiting" {
+			waiting = append(waiting, s)
 		}
-		label := gtk.NewLabel(s.Branch + ": " + s.Message)
-		label.SetXAlign(0)
-		label.SetHExpand(true)
-		label.SetWrap(true)
-		label.AddCSSClass("modified")
-		cancel := gtk.NewButtonWithLabel("Cancel")
-		cancel.AddCSSClass("flat")
-		id := s.ID
-		cancel.ConnectClicked(func() {
-			if _, err := client.Request(daemon.Request{Op: "cancel", ID: id}); err != nil {
-				alert(t.Root, "Cancel Queued Publish", err.Error())
-			}
-		})
-		line := gtk.NewBox(gtk.OrientationHorizontal, 6)
-		line.Append(label)
-		line.Append(cancel)
-		t.queue.rows.Append(line)
-		shown++
 	}
-	t.queue.Root.SetVisible(shown > 0)
+	var shown strings.Builder
+	for _, s := range waiting {
+		fmt.Fprintf(&shown, "%s %s %s\n", s.ID, s.Branch, s.Message)
+	}
+	t.queue.set(shown.String(), func() {
+		for _, s := range waiting {
+			label := gtk.NewLabel(s.Branch + ": " + s.Message)
+			label.SetXAlign(0)
+			label.SetHExpand(true)
+			label.SetWrap(true)
+			label.SetWrapMode(pango.WrapWordChar)
+			label.AddCSSClass("modified")
+			cancel := gtk.NewButtonWithLabel("Cancel")
+			cancel.AddCSSClass("flat")
+			id := s.ID
+			cancel.ConnectClicked(func() {
+				if _, err := client.Request(daemon.Request{Op: "cancel", ID: id}); err != nil {
+					alert(t.Root, "Cancel Queued Publish", err.Error())
+				}
+			})
+			line := gtk.NewBox(gtk.OrientationHorizontal, 6)
+			line.Append(label)
+			line.Append(cancel)
+			t.queue.rows.Append(line)
+		}
+	})
+	t.queue.Root.SetVisible(len(waiting) > 0)
 }
 
-// listGroup is a titled section whose rows are replaced as a whole.
+// listGroup is a titled section whose rows are replaced as a whole when what they show changes.
 type listGroup struct {
 	Root, rows *gtk.Box
+	shown      string
 }
 
 func newListGroup(title string) *listGroup {
@@ -342,10 +381,16 @@ func newListGroup(title string) *listGroup {
 	return g
 }
 
-func (g *listGroup) clear() {
+// set rebuilds the rows with build unless shown, which sums them up, is what they show already.
+func (g *listGroup) set(shown string, build func()) {
+	if shown == g.shown {
+		return
+	}
+	g.shown = shown
 	for child := g.rows.FirstChild(); child != nil; child = g.rows.FirstChild() {
 		g.rows.Remove(child)
 	}
+	build()
 }
 
 // listRow is a row of a list group: its text, with details dimmed after it, and a button.
@@ -374,51 +419,49 @@ func listRow(text, details, tooltip string, button *gtk.Button) *gtk.Box {
 
 // showBranches lists the checkout's open branches, each with a button that targets it, and the
 // checkouts the app can run from: this one and each session workspace.
-func (t *PublishTab) showBranches() {
-	t.branches.clear()
-	open := publish.Branches(t.repo, t.baseBranch())
-	for _, b := range open {
-		state := "prepared, not pushed"
-		switch {
-		case b.Queued():
-			state = "queued behind " + strings.Join(b.Behind, ", ")
-		case b.Pushed:
-			state = "published"
+func (t *PublishTab) showBranches(open, parked []publish.Branch, workspaces []string) {
+	t.branches.set(fmt.Sprint(open, parked), func() {
+		for _, b := range open {
+			state := "prepared, not pushed"
+			switch {
+			case b.Queued():
+				state = "queued behind " + strings.Join(b.Behind, ", ")
+			case b.Pushed:
+				state = "published"
+			}
+			use := gtk.NewButtonWithLabel("Use")
+			use.SetTooltipText("Publish to this branch")
+			name := b.Name
+			use.ConnectClicked(func() {
+				t.branch.SetText(name)
+				t.Refresh()
+			})
+			t.branches.rows.Append(listRow(b.Name, state+" · "+fileCount(b.Files), strings.Join(b.Files, "\n"), use))
 		}
-		use := gtk.NewButtonWithLabel("Use")
-		use.SetTooltipText("Publish to this branch")
-		name := b.Name
-		use.ConnectClicked(func() {
-			t.branch.SetText(name)
-			t.Refresh()
-		})
-		t.branches.rows.Append(listRow(b.Name, state+" · "+fileCount(b.Files), strings.Join(b.Files, "\n"), use))
-	}
-	parked := publish.Parked(t.repo)
-	for _, b := range parked {
-		unpark := gtk.NewButtonWithLabel("Unpark")
-		unpark.SetTooltipText("Put its edits back into the shared checkout, uncommitted")
-		name := b.Name
-		unpark.ConnectClicked(func() {
-			unpark.SetSensitive(false)
-			go func() {
-				err := publish.Unpark(t.repo, name)
-				glib.IdleAdd(func() {
-					if err != nil {
-						alert(t.Root, "Unpark Failed", err.Error())
-					}
-					t.Refresh()
-				})
-			}()
-		})
-		t.branches.rows.Append(listRow(b.Name, "parked · "+fileCount(b.Files), strings.Join(b.Files, "\n"), unpark))
-	}
+		for _, b := range parked {
+			unpark := gtk.NewButtonWithLabel("Unpark")
+			unpark.SetTooltipText("Put its edits back into the shared checkout, uncommitted")
+			name := b.Name
+			unpark.ConnectClicked(func() {
+				unpark.SetSensitive(false)
+				go func() {
+					err := publish.Unpark(t.repo, name)
+					glib.IdleAdd(func() {
+						if err != nil {
+							alert(t.Root, "Unpark Failed", err.Error())
+						}
+						t.Refresh()
+					})
+				}()
+			})
+			t.branches.rows.Append(listRow(b.Name, "parked · "+fileCount(b.Files), strings.Join(b.Files, "\n"), unpark))
+		}
+	})
 	t.branches.Root.SetVisible(len(open)+len(parked) > 0)
 
-	t.workspaces.clear()
 	checkouts := [][2]string{{"Shared checkout", t.repo}}
 	live := map[string]bool{t.repo: true}
-	for _, name := range publish.Workspaces(t.repo) {
+	for _, name := range workspaces {
 		path := publish.WorkspacePath(t.repo, name)
 		checkouts = append(checkouts, [2]string{"Workspace " + name, path})
 		live[path] = true
@@ -428,13 +471,15 @@ func (t *PublishTab) showBranches() {
 			t.closeRun(path) // its workspace was removed
 		}
 	}
-	for _, checkout := range checkouts {
-		run := gtk.NewButtonWithLabel("Run")
-		run.SetTooltipText("Build the devel app from here and replace the running one once it builds, as the r command does")
-		title, path := checkout[0], checkout[1]
-		run.ConnectClicked(func() { t.run(title, path) })
-		t.workspaces.rows.Append(listRow(title, "", path, run))
-	}
+	t.workspaces.set(fmt.Sprint(checkouts), func() {
+		for _, checkout := range checkouts {
+			run := gtk.NewButtonWithLabel("Run")
+			run.SetTooltipText("Build the devel app from here and replace the running one once it builds, as the r command does")
+			title, path := checkout[0], checkout[1]
+			run.ConnectClicked(func() { t.run(title, path) })
+			t.workspaces.rows.Append(listRow(title, "", path, run))
+		}
+	})
 }
 
 func fileCount(files []string) string {
@@ -496,7 +541,7 @@ func (t *PublishTab) closeRun(path string) {
 }
 
 func slotRunning(path, key string) bool {
-	for _, e := range client.Records(path, key) {
+	for _, e := range slotJobs(path, key) {
 		if client.Running(e.Record) {
 			return true
 		}
@@ -545,42 +590,81 @@ func (t *PublishTab) Refresh() {
 // RefreshFiles lists the branch's changes since its base, committed or not, and the uncommitted
 // ones that can be checked.
 func (t *PublishTab) RefreshFiles() {
+	t.reads.run(func() func() func() {
+		repo, base := t.repo, strings.TrimSpace(t.base.Text())
+		return func() func() {
+			r := readPublish(repo, base)
+			return func() { t.showRead(r) }
+		}
+	})
+}
+
+// publishRead is what RefreshFiles reads off the GTK thread.
+type publishRead struct {
+	err            error // the working tree could not be compared
+	working, shown []git.File
+	left           string // "" when the branch comparison failed
+	branchErr      error
+	owners         publish.Edits
+	ownersErr      error
+	open, parked   []publish.Branch
+	workspaces     []string
+}
+
+func readPublish(repo, base string) publishRead {
+	var r publishRead
 	head := "HEAD"
-	if git.Head(t.repo) == "" {
+	if git.Head(repo) == "" {
 		head = git.EmptyTree
 	}
-	working, err := git.Compare(t.repo, head, git.WorkingTree, true)
-	if err != nil {
-		t.diff.ShowMessage("Status unavailable", err.Error())
-		return
+	if r.working, r.err = git.Compare(repo, head, git.WorkingTree, true); r.err != nil {
+		return r
 	}
-	t.working, t.shown, t.left = working, working, ""
-	base := t.baseBranch()
-	if git.HasRef(t.repo, "origin/"+base) {
-		base = "origin/" + base
+	r.shown = r.working
+	if base == "" {
+		base = git.DefaultBranch(repo)
 	}
-	left, err := git.MergeBase(t.repo, base, "HEAD")
+	compareBase := base
+	if git.HasRef(repo, "origin/"+base) {
+		compareBase = "origin/" + base
+	}
+	left, err := git.MergeBase(repo, compareBase, "HEAD")
 	var branchFiles []git.File
 	if err == nil {
-		branchFiles, err = git.Compare(t.repo, left, git.WorkingTree, true)
+		branchFiles, err = git.Compare(repo, left, git.WorkingTree, true)
 	}
 	if err == nil {
 		// A file the branch changed and the working tree put back still counts as uncommitted.
-		t.left, t.shown = left, branchFiles
-		for _, f := range working {
+		r.left, r.shown = left, branchFiles
+		for _, f := range r.working {
 			if !slices.ContainsFunc(branchFiles, func(b git.File) bool { return b.Path == f.Path }) {
-				t.shown = append(t.shown, f)
+				r.shown = append(r.shown, f)
 			}
 		}
-		t.branchError.SetVisible(false)
-	} else {
-		t.branchError.SetTooltipText(err.Error())
-		t.branchError.SetVisible(true)
 	}
-	t.owners, err = publish.Owners(t.repo)
-	t.showSessions(err)
+	r.branchErr = err
+	r.owners, r.ownersErr = publish.Owners(repo)
+	r.open = publish.Branches(repo, base)
+	r.parked = publish.Parked(repo)
+	r.workspaces = publish.Workspaces(repo)
+	return r
+}
+
+// showRead puts what RefreshFiles read on screen.
+func (t *PublishTab) showRead(r publishRead) {
+	if r.err != nil {
+		t.diff.ShowMessage("Status unavailable", r.err.Error())
+		return
+	}
+	t.working, t.shown, t.left = r.working, r.shown, r.left
+	if r.branchErr != nil {
+		t.branchError.SetTooltipText(r.branchErr.Error())
+	}
+	t.branchError.SetVisible(r.branchErr != nil)
+	t.owners = r.owners
+	t.showSessions(r.ownersErr)
 	t.files.SetFiles(t.shown, t.sessionFiles())
-	t.showBranches()
+	t.showBranches(r.open, r.parked, r.workspaces)
 	if t.left == "" {
 		t.files.Title.SetText(fmt.Sprintf("Uncommitted (%d)", len(t.shown)))
 	}
@@ -669,7 +753,7 @@ func (t *PublishTab) showClaim() {
 	s := t.session()
 	t.claimRow.SetVisible(s != nil && len(t.takeable()) > 0)
 	if s != nil {
-		t.claimButton.SetLabel("Take Edits into " + s.Title + "…")
+		t.claimText.SetText("Take Edits into " + s.Title + "…")
 	}
 }
 
@@ -771,48 +855,51 @@ func paths(files []git.File) []string {
 
 // showFiles previews files against the branch's base, or against HEAD without a comparison.
 func (t *PublishTab) showFiles(chosenPaths []string) {
-	chosen := pick(t.shown, chosenPaths)
-	left := t.left
-	if left == "" {
-		left = "HEAD"
-		if git.Head(t.repo) == "" {
-			left = git.EmptyTree
+	t.diffs.run(func() func() func() {
+		chosen := pick(t.shown, chosenPaths)
+		title := ""
+		switch {
+		case len(chosen) == 1:
+			title = chosen[0].Path
+		case t.left != "":
+			title = fmt.Sprintf("Branch Changes (%d files)", len(chosen))
+		case len(chosen) == 0:
+			t.diff.ShowMessage("No changes selected", "")
+			return nil
+		case len(chosen) == len(t.shown):
+			title = fmt.Sprintf("All Changes (%d files)", len(chosen))
+		default:
+			title = fmt.Sprintf("%d files selected", len(chosen))
 		}
-	}
-	title := ""
-	switch {
-	case len(chosen) == 1:
-		title = chosen[0].Path
-	case t.left != "":
-		title = fmt.Sprintf("Branch Changes (%d files)", len(chosen))
-	case len(chosen) == 0:
-		t.diff.ShowMessage("No changes selected", "")
-		return
-	case len(chosen) == len(t.shown):
-		title = fmt.Sprintf("All Changes (%d files)", len(chosen))
-	default:
-		title = fmt.Sprintf("%d files selected", len(chosen))
-	}
-	text := ""
-	if len(chosen) > 0 {
-		var err error
-		if text, err = git.Diff(t.repo, left, git.WorkingTree, chosen); err != nil {
-			t.branchError.SetTooltipText(err.Error())
-			t.branchError.SetVisible(t.left != "")
-			t.diff.ShowMessage(title, err.Error())
-			return
+		repo, branchBase := t.repo, t.left
+		return func() func() {
+			left := branchBase
+			if left == "" {
+				left = "HEAD"
+				if git.Head(repo) == "" {
+					left = git.EmptyTree
+				}
+			}
+			text, err := git.Diff(repo, left, git.WorkingTree, chosen)
+			return func() {
+				switch {
+				case err != nil:
+					t.branchError.SetTooltipText(err.Error())
+					t.branchError.SetVisible(branchBase != "")
+					t.diff.ShowMessage(title, err.Error())
+				case text == "" && branchBase != "":
+					t.diff.ShowMessage(title, "No net branch changes")
+				default:
+					adds, dels := totals(chosen)
+					path := ""
+					if len(chosen) == 1 {
+						path = chosen[0].Path
+					}
+					t.diff.ShowDiff(title, text, adds, dels, path)
+				}
+			}
 		}
-	}
-	if text == "" && t.left != "" {
-		t.diff.ShowMessage(title, "No net branch changes")
-		return
-	}
-	adds, dels := totals(chosen)
-	path := ""
-	if len(chosen) == 1 {
-		path = chosen[0].Path
-	}
-	t.diff.ShowDiff(title, text, adds, dels, path)
+	})
 }
 
 // discover looks up the branch's PR; on the base branch, the user's latest PR.

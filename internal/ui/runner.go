@@ -26,9 +26,9 @@ type Runner struct {
 	outside *client.Outside
 
 	running, paused bool
+	loads           int // counts replays; a replay that a newer one or a start replaced is dropped
 	replaying       bool
 	offset          int64
-	replayEnd       int64
 	partial         []byte
 	stopRequested   bool
 	timer           glib.SourceHandle
@@ -49,12 +49,28 @@ func (r *Runner) Running() bool  { return r.running }
 func (r *Runner) Paused() bool   { return r.paused }
 func (r *Runner) External() bool { return r.outside != nil }
 
+// The saved jobs as read once in the current main loop dispatch: building the window or
+// refreshing a tab attaches many slots, and each would otherwise read every job.json.
+var (
+	jobs     []client.Entry
+	jobsRead bool
+)
+
+// slotJobs lists a slot's saved jobs, newest first.
+func slotJobs(cwd, key string) []client.Entry {
+	if !jobsRead {
+		jobs, jobsRead = client.AllRecords(), true
+		glib.IdleAddPriority(glib.PriorityHigh, func() { jobsRead = false })
+	}
+	return client.SlotRecords(jobs, cwd, key)
+}
+
 // Attach shows the slot's running job, else an observed outside helper, else its newest job.
 func (r *Runner) Attach() {
 	if r.running {
 		return
 	}
-	entries := client.Records(r.Cwd, r.Key)
+	entries := slotJobs(r.Cwd, r.Key)
 	var path string
 	var record daemon.Record
 	var outside *client.Outside
@@ -87,26 +103,40 @@ func (r *Runner) Attach() {
 	r.Reload()
 }
 
-// Reload replays the attached job's output from the start.
+// Reload replays the attached job's output from the start. The saved log is read off the GTK
+// thread and arrives as one chunk; polling resumes after it.
 func (r *Runner) Reload() {
 	if r.Path == "" && r.outside == nil {
 		return
 	}
-	r.offset, r.partial, r.replayEnd = 0, nil, 0
-	if info, err := os.Stat(r.logPath()); err == nil {
-		r.replayEnd = info.Size()
-	}
+	r.loads++
+	load, path := r.loads, r.logPath()
+	r.offset, r.partial = 0, nil
 	r.emit("$ "+shellJoin(r.Record.Command)+"\n", true)
-	if r.outside != nil {
-		r.emit("[OBSERVING] Started outside this window. Its output and exit code are unavailable.\n", false)
-	}
-	r.readOutput()
-	if r.OnRestored != nil {
-		r.OnRestored(r.Record, r.running, r.paused)
-	}
-	if r.running || r.Path != "" {
+	restored := func() {
+		if r.OnRestored != nil {
+			r.OnRestored(r.Record, r.running, r.paused)
+		}
 		r.startTimer()
 	}
+	if path == "" {
+		r.emit("[OBSERVING] Started outside this window. Its output and exit code are unavailable.\n", false)
+		restored()
+		return
+	}
+	r.replaying = true
+	go func() {
+		data, _ := os.ReadFile(path)
+		glib.IdleAdd(func() {
+			if load != r.loads {
+				return
+			}
+			r.replaying = false
+			r.offset = int64(len(data))
+			r.emitData(data, true)
+			restored()
+		})
+	}()
 }
 
 // Switch follows another slot; a job running in the current one keeps running unfollowed.
@@ -121,13 +151,15 @@ func (r *Runner) Start(command []string, extra map[string]string) {
 		return
 	}
 	path, err := client.Start(client.Job(r.Cwd, r.Key, command, extra))
+	jobsRead = false
 	if err != nil {
 		r.fail(err.Error())
 		return
 	}
 	record, _ := daemon.ReadRecord(path)
 	r.Path, r.Record, r.outside = path, record, nil
-	r.offset, r.replayEnd, r.partial = 0, 0, nil
+	r.loads++
+	r.offset, r.partial, r.replaying = 0, nil, false
 	r.running, r.paused, r.stopRequested = true, false, false
 	r.emit("$ "+shellJoin(command)+"\n", false)
 	if r.OnStarted != nil {
@@ -202,6 +234,9 @@ func (r *Runner) Detach() {
 
 // poll advances output and status once; false ends polling.
 func (r *Runner) poll() bool {
+	if r.replaying {
+		return true
+	}
 	hadChild := r.Record.Child != nil
 	if r.Path != "" {
 		if record, err := daemon.ReadRecord(r.Path); err == nil {
@@ -265,7 +300,7 @@ func (r *Runner) logSize() int64 {
 	return 0
 }
 
-// readOutput emits up to 256 KiB of new output; saved output replays in such steps.
+// readOutput emits up to 256 KiB of new output.
 func (r *Runner) readOutput() {
 	if r.Path == "" {
 		return
@@ -279,20 +314,27 @@ func (r *Runner) readOutput() {
 		return
 	}
 	data, _ := io.ReadAll(io.LimitReader(file, 256*1024))
+	r.offset += int64(len(data))
+	r.emitData(data, false)
+}
+
+// emitData emits log bytes as text, holding back a character split at the end.
+func (r *Runner) emitData(data []byte, replaying bool) {
 	if len(data) == 0 {
 		return
 	}
-	r.offset += int64(len(data))
 	data = append(r.partial, data...)
 	cut := len(data)
-	for cut > 0 && !utf8.Valid(data[:cut]) && len(data)-cut < 4 {
-		cut--
-	}
-	if cut == 0 {
-		cut = len(data)
+	for i := len(data) - 1; i >= 0 && i >= len(data)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				cut = i
+			}
+			break
+		}
 	}
 	r.partial = append([]byte(nil), data[cut:]...)
-	r.emit(strings.ToValidUTF8(string(data[:cut]), "�"), r.offset <= r.replayEnd)
+	r.emit(strings.ToValidUTF8(string(data[:cut]), "�"), replaying)
 }
 
 func (r *Runner) emit(text string, replaying bool) {

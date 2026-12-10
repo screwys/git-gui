@@ -119,11 +119,9 @@ func newWindow(app *adw.Application) *Window {
 
 	toolbar := adw.NewToolbarView()
 	toolbar.AddTopBar(header)
-	// The window's size is the user's: content wider or taller than it scrolls, so a long
-	// label or a new tab never grows the window or keeps it from shrinking.
-	scroll := gtk.NewScrolledWindow()
-	scroll.SetChild(w.notebook)
-	toolbar.SetContent(scroll)
+	// The window's size is the user's: each pane scrolls or shortens its own content, so the
+	// tabs' smallest size never depends on what they show.
+	toolbar.SetContent(w.notebook)
 	w.SetContent(toolbar)
 	// Each project shows only some of the header's buttons; the window's narrowest width is the
 	// header with all of them, so switching projects never changes it.

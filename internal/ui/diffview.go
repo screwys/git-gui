@@ -42,6 +42,7 @@ type DiffView struct {
 
 	lines    []lineInfo
 	diffText string
+	shown    string // what ShowDiff or ShowMessage last put on screen; the same again is kept
 	path     string // the single file shown, "" for several
 	editing  bool   // File mode
 	dirty    bool
@@ -173,21 +174,18 @@ func (d *DiffView) applyWrap() {
 	}
 }
 
-// ShowDiff shows diff text. path names the one file it covers, or "" for several.
+// ShowDiff shows diff text. path names the one file it covers, or "" for several. The same
+// diff again changes nothing, so a refresh keeps the scroll, the mode and the cursor.
 func (d *DiffView) ShowDiff(title, text string, adds, dels int, path string) {
 	if d.editing && d.dirty && path == d.path && path != "" {
 		return // keep unsaved edits across a refresh of the same file
 	}
-	d.title.SetText(title)
-	d.title.SetTooltipText(title)
-	var parts []string
-	if adds > 0 {
-		parts = append(parts, fmt.Sprintf(`<span foreground="#3fb950">+%d</span>`, adds))
+	shown := fmt.Sprint("diff\x00", title, "\x00", path, "\x00", adds, "\x00", dels, "\x00", text)
+	if shown == d.shown {
+		return
 	}
-	if dels > 0 {
-		parts = append(parts, fmt.Sprintf(`<span foreground="#f85149">-%d</span>`, dels))
-	}
-	d.counts.SetMarkup(strings.Join(parts, " "))
+	d.shown = shown
+	d.setHeader(title, adds, dels)
 	d.diffText, d.path = text, path
 	if d.editing && path != "" && d.fileExists() {
 		d.openFile(0, 0)
@@ -198,11 +196,31 @@ func (d *DiffView) ShowDiff(title, text string, adds, dels int, path string) {
 
 // ShowMessage shows a note instead of a diff.
 func (d *DiffView) ShowMessage(title, message string) {
-	d.ShowDiff(title, "", 0, 0, "")
+	shown := "message\x00" + title + "\x00" + message
+	if shown == d.shown {
+		return
+	}
+	d.shown = shown
+	d.setHeader(title, 0, 0)
+	d.diffText, d.path = "", ""
+	d.showDiffText()
 	d.loading = true
 	d.buffer.SetText(message)
 	d.loading = false
 	d.lines = nil
+}
+
+func (d *DiffView) setHeader(title string, adds, dels int) {
+	d.title.SetText(title)
+	d.title.SetTooltipText(title)
+	var parts []string
+	if adds > 0 {
+		parts = append(parts, fmt.Sprintf(`<span foreground="#3fb950">+%d</span>`, adds))
+	}
+	if dels > 0 {
+		parts = append(parts, fmt.Sprintf(`<span foreground="#f85149">-%d</span>`, dels))
+	}
+	d.counts.SetMarkup(strings.Join(parts, " "))
 }
 
 // CurrentPath is the single file shown, or "".
@@ -221,24 +239,27 @@ func (d *DiffView) showDiffText() {
 		d.updateControls()
 		return
 	}
+	// The text goes in at once and each run of lines with one tag is tagged once: inserting
+	// line by line makes GTK revalidate the view per line.
+	lines := strings.Split(strings.TrimSuffix(d.diffText, "\n"), "\n")
+	tags := make([]string, len(lines))
 	oldLine, newLine := 0, 0
-	for _, line := range strings.Split(strings.TrimSuffix(d.diffText, "\n"), "\n") {
+	for i, line := range lines {
 		info := lineInfo{kind: "context", fileLine: newLine - 1, shift: 1}
-		tag := ""
 		switch {
 		case strings.HasPrefix(line, "@@"):
-			info.kind, info.number, tag = "hunk", "@@", "hunk"
+			info.kind, info.number, tags[i] = "hunk", "@@", "hunk"
 			oldLine, newLine = hunkStart(line)
 			info.fileLine = max(newLine-1, 0)
 		case strings.HasPrefix(line, "diff --git"), strings.HasPrefix(line, "index "), strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"),
 			strings.HasPrefix(line, "new file"), strings.HasPrefix(line, "deleted file"), strings.HasPrefix(line, "rename "), strings.HasPrefix(line, "similarity"), strings.HasPrefix(line, "Binary files"):
-			info.kind, tag = "header", "header"
+			info.kind, tags[i] = "header", "header"
 		case strings.HasPrefix(line, "+"):
-			info.kind, info.number, tag = "add", strconv.Itoa(newLine), "add"
+			info.kind, info.number, tags[i] = "add", strconv.Itoa(newLine), "add"
 			info.fileLine = newLine - 1
 			newLine++
 		case strings.HasPrefix(line, "-"):
-			info.kind, info.number, tag = "del", strconv.Itoa(oldLine), "del"
+			info.kind, info.number, tags[i] = "del", strconv.Itoa(oldLine), "del"
 			info.fileLine = newLine - 1
 			oldLine++
 		default:
@@ -247,17 +268,22 @@ func (d *DiffView) showDiffText() {
 			oldLine++
 			newLine++
 		}
-		end := d.buffer.EndIter()
-		offset := end.Offset()
-		if len(d.lines) > 0 {
-			d.buffer.Insert(end, "\n")
-			offset++
-		}
-		d.buffer.Insert(d.buffer.EndIter(), line)
-		if tag != "" {
-			d.buffer.ApplyTag(d.buffer.TagTable().Lookup(tag), d.buffer.IterAtOffset(offset), d.buffer.EndIter())
-		}
 		d.lines = append(d.lines, info)
+	}
+	d.buffer.SetText(strings.Join(lines, "\n"))
+	table := d.buffer.TagTable()
+	for start := 0; start < len(lines); {
+		end := start + 1
+		for end < len(lines) && tags[end] == tags[start] {
+			end++
+		}
+		if tags[start] != "" {
+			from, _ := d.buffer.IterAtLine(start)
+			to, _ := d.buffer.IterAtLine(end - 1)
+			to.ForwardToLineEnd()
+			d.buffer.ApplyTag(table.Lookup(tags[start]), from, to)
+		}
+		start = end
 	}
 	d.loading = false
 	d.badge.SetText("")

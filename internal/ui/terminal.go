@@ -432,7 +432,7 @@ func consoleControls(c *console, cleared func(), extra ...gtk.Widgetter) gtk.Wid
 func showHistory(parent gtk.Widgetter, cwd string, keys []string) {
 	var entries []client.Entry
 	for _, key := range keys {
-		entries = append(entries, client.Records(cwd, key)...)
+		entries = append(entries, slotJobs(cwd, key)...)
 	}
 	dialog := adw.NewDialog()
 	dialog.SetTitle("Command history")

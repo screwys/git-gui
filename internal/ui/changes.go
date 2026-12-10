@@ -47,8 +47,9 @@ type ChangesTab struct {
 	left, right string
 	listed      []git.File
 	preview     []string
-	shown       [2]string // title and text in the viewer, so a refresh keeps its scroll
 	loadedBase  string
+
+	reads, diffs loader // the comparison's reads and the diff's
 }
 
 // NewChangesTab builds the tab for repo.
@@ -224,18 +225,106 @@ func (c *ChangesTab) applyBase() {
 	}
 }
 
+// changesQuery is what the controls ask for, taken on the GTK thread.
+type changesQuery struct {
+	want, loaded string // the picked work tree and the one on screen
+	scope, base  string
+	include      bool
+	limit        int
+	commit       string // the picked commit's hash
+}
+
+func (c *ChangesTab) query() changesQuery {
+	q := changesQuery{want: c.repo, loaded: c.path, scope: c.scopeName(), base: strings.TrimSpace(c.base.Text()),
+		include: c.include.Active(), limit: c.limit}
+	if i := int(c.worktree.Selected()); i < len(c.trees) {
+		q.want = c.trees[i].Path
+	}
+	if i := int(c.logPick.Selected()); i < len(c.commits) {
+		q.commit = c.commits[i].Hash
+	}
+	return q
+}
+
+// changesRead is what a refresh or a load reads off the GTK thread.
+type changesRead struct {
+	trees   []git.Worktree
+	index   int // the work tree compared, -1 for none
+	refs    []string
+	base    string
+	limit   int
+	commits []git.Commit
+	comparison
+}
+
+// comparison is a work tree's changes between two revisions.
+type comparison struct {
+	path, scope        string
+	left, right, title string
+	files              []git.File
+	noCommits          bool
+	err                error
+}
+
 // Refresh reloads the work trees, refs and history, then the comparison.
 func (c *ChangesTab) Refresh() {
 	c.setScopeControls()
-	want := c.repo
-	if i := int(c.worktree.Selected()); i < len(c.trees) {
-		want = c.trees[i].Path
+	c.reads.run(func() func() func() {
+		q, repo := c.query(), c.repo
+		return func() func() {
+			r := readChanges(repo, q)
+			return func() { c.showRead(r) }
+		}
+	})
+}
+
+func readChanges(repo string, q changesQuery) changesRead {
+	r := changesRead{trees: git.Worktrees(repo), index: -1, base: q.base, limit: q.limit}
+	for i, tree := range r.trees {
+		if r.index < 0 && sameDir(tree.Path, q.want) {
+			r.index = i
+		}
 	}
+	for i, tree := range r.trees {
+		if r.index < 0 && sameDir(tree.Path, repo) {
+			r.index = i
+		}
+	}
+	if r.index < 0 {
+		r.err = fmt.Errorf("No working tree available")
+		return r
+	}
+	path := r.trees[r.index].Path
+	r.refs = git.Refs(path)
+	if path != q.loaded {
+		r.base, r.limit, q.commit = defaultBase(path, r.refs), commitPage, ""
+	}
+	commit := ""
+	if q.scope == "Commit" {
+		var err error
+		if r.commits, err = git.Log(path, r.limit); err != nil && git.Head(path) != "" {
+			r.path, r.scope, r.err = path, q.scope, err
+			return r
+		}
+		for _, cm := range r.commits {
+			if cm.Hash == q.commit {
+				commit = cm.Hash
+			}
+		}
+		if commit == "" && len(r.commits) > 0 {
+			commit = r.commits[0].Hash
+		}
+	}
+	r.comparison = compareChanges(path, q.scope, r.base, q.include, commit, r.commits)
+	return r
+}
+
+// showRead puts a refresh's work trees, refs and history on screen, then its comparison.
+func (c *ChangesTab) showRead(r changesRead) {
 	c.updating = true
-	c.trees = git.Worktrees(c.repo)
-	labels := make([]string, len(c.trees))
-	index := -1
-	for i, tree := range c.trees {
+	c.trees = r.trees
+	labels := make([]string, len(r.trees))
+	for i, tree := range r.trees {
 		head := tree.Branch
 		if head == "" {
 			head = tree.Head[:min(8, len(tree.Head))]
@@ -244,70 +333,41 @@ func (c *ChangesTab) Refresh() {
 			head = "bare"
 		}
 		labels[i] = filepath.Base(tree.Path) + ": " + head
-		if index < 0 && sameDir(tree.Path, want) {
-			index = i
-		}
-	}
-	for i, tree := range c.trees {
-		if index < 0 && sameDir(tree.Path, c.repo) {
-			index = i
-		}
 	}
 	// Spliced every time: a work tree can become unusable without its label changing.
 	c.treeList.Splice(0, c.treeList.NItems(), labels)
-	if index >= 0 {
-		c.worktree.SetSelected(uint(index))
+	if r.index >= 0 {
+		c.worktree.SetSelected(uint(r.index))
 	}
 	c.updating = false
-	if index < 0 {
-		c.fail("No working tree available")
+	if r.index < 0 {
+		c.fail(r.err.Error())
 		return
 	}
-	path, scope := c.trees[index].Path, c.scopeName()
-	changed := path != c.path
-	if changed || scope != c.shownScope {
+	path := r.trees[r.index].Path
+	if path != c.path || r.scope != c.shownScope {
 		c.preview = nil
 	}
-	c.shownScope = scope
-	refs := git.Refs(path)
-	setStrings(c.refs, refs)
+	c.shownScope = r.scope
+	setStrings(c.refs, r.refs)
 	c.diff.Repo = path
-	if changed {
+	if path != c.path {
 		c.path = path
-		c.base.SetText(defaultBase(path, refs))
-		c.limit = commitPage
-		c.commits = nil
-		c.updating = true
-		setStrings(c.logList, nil)
-		c.updating = false
+		c.base.SetText(r.base)
 		c.files.SetFiles(nil, nil)
 	}
-	if scope == "Commit" && !c.loadHistory() {
-		return
+	c.limit = r.limit
+	if r.scope == "Branch" {
+		c.loadedBase = r.base
 	}
-	c.load()
+	if r.scope == "Commit" {
+		c.showHistory(r.commits, r.comparison.right)
+	}
+	c.showComparison(r.comparison)
 }
 
-// defaultBase is origin's copy of the default branch, else the local one.
-func defaultBase(path string, refs []string) string {
-	branch := git.DefaultBranch(path)
-	if slices.Contains(refs, "origin/"+branch) {
-		return "origin/" + branch
-	}
-	return branch
-}
-
-// loadHistory lists the newest commits, keeping the selected one.
-func (c *ChangesTab) loadHistory() bool {
-	selected := ""
-	if i := int(c.logPick.Selected()); i < len(c.commits) {
-		selected = c.commits[i].Hash
-	}
-	commits, err := git.Log(c.path, c.limit)
-	if err != nil && git.Head(c.path) != "" {
-		c.fail(err.Error())
-		return false
-	}
+// showHistory lists the newest commits with the compared one selected.
+func (c *ChangesTab) showHistory(commits []git.Commit, selected string) {
 	c.updating = true
 	c.commits = commits
 	hashes := make([]string, len(commits))
@@ -324,66 +384,99 @@ func (c *ChangesTab) loadHistory() bool {
 	}
 	c.updating = false
 	c.more.SetSensitive(len(commits) == c.limit)
-	return true
+}
+
+// defaultBase is origin's copy of the default branch, else the local one.
+func defaultBase(path string, refs []string) string {
+	branch := git.DefaultBranch(path)
+	if slices.Contains(refs, "origin/"+branch) {
+		return "origin/" + branch
+	}
+	return branch
 }
 
 // load compares according to the view and shows the result.
 func (c *ChangesTab) load() {
-	var title string
+	c.reads.run(func() func() func() {
+		q, path := c.query(), c.path
+		if q.scope == "Branch" {
+			c.loadedBase = q.base
+		}
+		commits := c.commits
+		return func() func() {
+			result := compareChanges(path, q.scope, q.base, q.include, q.commit, commits)
+			return func() { c.showComparison(result) }
+		}
+	})
+}
+
+// compareChanges lists what changed in a work tree for a view: the branch since base, the
+// working tree, or a commit of commits.
+func compareChanges(path, scope, base string, include bool, commit string, commits []git.Commit) comparison {
+	r := comparison{path: path, scope: scope}
 	untracked := false
-	switch c.scopeName() {
+	switch scope {
 	case "Working tree":
-		c.left, c.right, untracked, title = git.Head(c.path), git.WorkingTree, true, "Working tree"
-		if c.left == "" {
-			c.left = git.EmptyTree
+		r.left, r.right, untracked, r.title = git.Head(path), git.WorkingTree, true, "Working tree"
+		if r.left == "" {
+			r.left = git.EmptyTree
 		}
 	case "Branch":
-		base := strings.TrimSpace(c.base.Text())
-		c.loadedBase = base
-		baseCommit, err := git.Run(c.path, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+		baseCommit, err := git.Run(path, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 		if err != nil {
-			c.fail(err.Error())
-			return
+			r.err = err
+			return r
 		}
-		head, err := git.Run(c.path, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
+		head, err := git.Run(path, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
 		if err != nil {
-			c.fail(err.Error())
-			return
+			r.err = err
+			return r
 		}
-		if c.left, err = git.MergeBase(c.path, baseCommit, head); err != nil {
-			c.fail(err.Error())
-			return
+		if r.left, err = git.MergeBase(path, baseCommit, head); err != nil {
+			r.err = err
+			return r
 		}
-		c.right, title = head, base+" → "+git.CurrentBranch(c.path)
-		if c.include.Active() {
-			c.right, untracked = git.WorkingTree, true
-			title += " + uncommitted"
+		r.right, r.title = head, base+" → "+git.CurrentBranch(path)
+		if include {
+			r.right, untracked = git.WorkingTree, true
+			r.title += " + uncommitted"
 		}
 	default:
-		i := int(c.logPick.Selected())
-		if i >= len(c.commits) {
-			c.ok = false
-			c.listed = nil
-			c.files.SetFiles(nil, nil)
-			c.showMessage("Commit", "No commits")
-			c.status.SetText("No commits")
-			return
+		i := slices.IndexFunc(commits, func(cm git.Commit) bool { return cm.Hash == commit })
+		if i < 0 {
+			r.noCommits = true
+			return r
 		}
-		commit := c.commits[i]
-		c.left, c.right, title = git.Parent(c.path, commit.Hash), commit.Hash, commit.Short+": "+commit.Subject
+		r.left, r.right, r.title = git.Parent(path, commit), commit, commits[i].Short+": "+commits[i].Subject
 	}
-	files, err := git.Compare(c.path, c.left, c.right, untracked)
-	if err != nil {
-		c.fail(err.Error())
+	r.files, r.err = git.Compare(path, r.left, r.right, untracked)
+	return r
+}
+
+// showComparison lists a comparison's files and shows their diff.
+func (c *ChangesTab) showComparison(r comparison) {
+	if r.path != c.path {
+		return // the work tree changed while it was read
+	}
+	switch {
+	case r.noCommits:
+		c.ok = false
+		c.listed = nil
+		c.files.SetFiles(nil, nil)
+		c.diff.ShowMessage("Commit", "No commits")
+		c.status.SetText("No commits")
+		return
+	case r.err != nil:
+		c.fail(r.err.Error())
 		return
 	}
-	c.ok, c.listed = true, files
-	c.files.SetFiles(files, nil)
-	c.status.SetText(fmt.Sprintf("%s · %d files · Base %s", title, len(files), c.left[:min(8, len(c.left))]))
+	c.ok, c.left, c.right, c.listed = true, r.left, r.right, r.files
+	c.files.SetFiles(r.files, nil)
+	c.status.SetText(fmt.Sprintf("%s · %d files · Base %s", r.title, len(r.files), r.left[:min(8, len(r.left))]))
 	c.status.SetTooltipText(c.path)
 	var keep []string
 	for _, path := range c.preview {
-		if slices.ContainsFunc(files, func(f git.File) bool { return f.Path == path }) {
+		if slices.ContainsFunc(r.files, func(f git.File) bool { return f.Path == path }) {
 			keep = append(keep, path)
 		}
 	}
@@ -395,53 +488,51 @@ func (c *ChangesTab) load() {
 
 // show diffs the given listed paths, or everything when there are none.
 func (c *ChangesTab) show(paths []string) {
-	if !c.ok {
-		return
-	}
-	c.preview = paths
-	chosen := c.listed
-	if len(paths) > 0 {
-		chosen = pick(c.listed, paths)
-	}
-	var want []git.File // nil diffs the whole comparison
-	if len(paths) > 0 {
-		want = chosen
-	}
-	text, err := git.Diff(c.path, c.left, c.right, want)
-	if err != nil {
-		c.fail(err.Error())
-		return
-	}
-	title := "Selected changes"
-	switch len(paths) {
-	case 0:
-		title = "All changes"
-	case 1:
-		title = paths[0]
-	}
-	if strings.TrimSpace(text) == "" {
-		c.showMessage(title, "No changes")
-		return
-	}
-	if c.shown != [2]string{title, text} {
-		adds, dels := totals(chosen)
-		c.diff.ShowDiff(title, text, adds, dels, "")
-		c.shown = [2]string{title, text}
-	}
-}
-
-func (c *ChangesTab) showMessage(title, message string) {
-	if c.shown != [2]string{title, message} {
-		c.diff.ShowMessage(title, message)
-		c.shown = [2]string{title, message}
-	}
+	c.diffs.run(func() func() func() {
+		if !c.ok {
+			return nil
+		}
+		c.preview = paths
+		chosen := c.listed
+		var want []git.File // nil diffs the whole comparison
+		if len(paths) > 0 {
+			chosen = pick(c.listed, paths)
+			want = chosen
+		}
+		path, left, right := c.path, c.left, c.right
+		return func() func() {
+			text, err := git.Diff(path, left, right, want)
+			return func() {
+				if !c.ok || c.path != path || c.left != left || c.right != right {
+					return // another comparison replaced this one
+				}
+				if err != nil {
+					c.fail(err.Error())
+					return
+				}
+				title := "Selected changes"
+				switch len(paths) {
+				case 0:
+					title = "All changes"
+				case 1:
+					title = paths[0]
+				}
+				if strings.TrimSpace(text) == "" {
+					c.diff.ShowMessage(title, "No changes")
+					return
+				}
+				adds, dels := totals(chosen)
+				c.diff.ShowDiff(title, text, adds, dels, "")
+			}
+		}
+	})
 }
 
 func (c *ChangesTab) fail(message string) {
 	c.ok = false
 	c.listed = nil
 	c.files.SetFiles(nil, nil)
-	c.showMessage("Diff unavailable", "Diff unavailable")
+	c.diff.ShowMessage("Diff unavailable", "Diff unavailable")
 	c.status.SetText(message)
 }
 

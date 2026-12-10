@@ -44,6 +44,15 @@ while testing against real repositories.
   the project's `git-tools` slot and show on one Commands page that moves into the visible tab's
   terminal, so they never share a slot with the tab's own job. Changes and Packages have no job of
   their own and get a shell-only terminal on `git-tools-shell`.
+- A runner replays a saved log in one read off the GTK thread; the console inserts only the
+  10,000 lines it keeps, while the tab's parsers see all of it. Attaches read `job.json` once
+  per main loop dispatch (`slotJobs`). The daemon keeps each slot's newest 20 jobs
+  (`pruneJobs`, daily).
+- Tabs read git and jj off the GTK thread through `loader`, which drops a result a newer request
+  replaced. The diff view ignores a diff it already shows and file lists keep their rows when the
+  paths are unchanged, so refreshes keep scroll, selection and File mode. No pane's minimum size
+  depends on what it lists: rows and titles ellipsize, file lists scroll sideways, and the
+  Publish forms scroll in their own pane; the window has no outer scroll.
 - Every view that reads `daemon.json` registers with `onDaemonState`; the daemon replaces the file
   on every pass. Separate GIO monitors per view stopped delivering events, so keep one.
 - Each daemon pass reloads the visible tab's working tree (`tab.local`) while the window is on

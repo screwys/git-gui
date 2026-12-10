@@ -101,8 +101,33 @@ func newConsole() *console {
 	return c
 }
 
-// Append renders a chunk of command output.
+// Append renders a chunk of command output. A chunk longer than the console keeps, such as a
+// replayed log, replaces the text: its earlier lines only move the colour and escape state.
 func (c *console) Append(text string) {
+	if cut := keptStart(text); cut > 0 {
+		c.render(text[:cut], false)
+		c.buffer.SetText("")
+		text = text[cut:]
+	}
+	c.render(text, true)
+	c.trim()
+	c.follow()
+}
+
+// keptStart is where the last maxConsoleLines lines of text begin.
+func keptStart(text string) int {
+	end := len(text)
+	for range maxConsoleLines {
+		i := strings.LastIndexByte(text[:end], '\n')
+		if i < 0 {
+			return 0
+		}
+		end = i
+	}
+	return end + 1
+}
+
+func (c *console) render(text string, insert bool) {
 	text = c.escape + text
 	c.escape = ""
 	var run strings.Builder
@@ -131,14 +156,14 @@ func (c *console) Append(text string) {
 				continue
 			}
 			flush()
-			c.pendingCR = true
+			c.pendingCR = insert
 		default:
-			run.WriteByte(ch)
+			if insert {
+				run.WriteByte(ch)
+			}
 		}
 	}
 	flush()
-	c.trim()
-	c.follow()
 }
 
 // AppendStyled adds a line of app text, such as a schedule message, in a colour.

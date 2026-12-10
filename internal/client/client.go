@@ -97,16 +97,12 @@ type Entry struct {
 	Record daemon.Record
 }
 
-// Records lists a slot's jobs, newest first.
-func Records(cwd, key string) []Entry {
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
-	}
+// AllRecords lists every saved job, newest first.
+func AllRecords() []Entry {
 	paths, _ := filepath.Glob(filepath.Join(daemon.JobsRoot(), "*", "job.json"))
 	var entries []Entry
 	for _, path := range paths {
-		record, err := daemon.ReadRecord(path)
-		if err == nil && record.Cwd == cwd && record.Key == key {
+		if record, err := daemon.ReadRecord(path); err == nil {
 			entries = append(entries, Entry{path, record})
 		}
 	}
@@ -120,6 +116,20 @@ func Records(cwd, key string) []Entry {
 		return 0
 	})
 	return entries
+}
+
+// SlotRecords picks a slot's jobs from entries, keeping their order.
+func SlotRecords(entries []Entry, cwd, key string) []Entry {
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = real
+	}
+	var found []Entry
+	for _, e := range entries {
+		if e.Record.Cwd == cwd && e.Record.Key == key {
+			found = append(found, e)
+		}
+	}
+	return found
 }
 
 // Running reports whether a job's supervisor or command is alive and it has not ended.
