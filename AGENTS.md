@@ -175,6 +175,10 @@ while testing against real repositories.
   with a `mergeQueueEntry` is `merging`; its entry's head commit carries the queue's checks. A
   `RemovedFromMergeQueueEvent` at the PR's head, not `manual`, with no newer auto-merge request, makes it
   `failing` with the event's reason.
+- A repository with `.github/workflows/retry.yml` (probed as `retry` in the PR and push queries)
+  reruns each job cancelled before its first step, which never got a runner; Rufin's Required job
+  puts such a merge queue entry back at the end itself. There, failed checks beside such a job read
+  as `running`, not `failing` (`checkRollup.read`).
 - `git-gui admin-merge N` (`tasks/adminmerge.go`) dequeues a queued PR (`dequeuePullRequest`; gh
   refuses `--admin` on one in the queue and cannot dequeue) and runs `gh pr merge --admin --merge`.
 - `git-gui wait-push`, which agents run in the background after pushing straight to a branch

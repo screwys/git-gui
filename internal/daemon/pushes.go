@@ -23,7 +23,7 @@ type Push struct {
 	Since  int64    `json:"since"` // when following began
 }
 
-const pushQuery = `p%d: repository(owner: %q, name: %q) { object(oid: %q) { ... on Commit { messageHeadline url ...checks } } }`
+const pushQuery = `p%d: repository(owner: %q, name: %q) { ` + retryField + ` object(oid: %q) { ... on Commit { messageHeadline url ...checks } } }`
 
 const (
 	noChecksAfter = 3 * time.Minute // a commit without checks by then has none
@@ -98,6 +98,7 @@ func (d *daemon) watchPushes(ctx context.Context) error {
 	d.mu.Lock()
 	for i, followed := range follow {
 		var node struct {
+			Retry  *struct{ Oid string }
 			Object *struct {
 				MessageHeadline   string
 				URL               string
@@ -117,7 +118,7 @@ func (d *daemon) watchPushes(ctx context.Context) error {
 		was := p.Status
 		var running bool
 		p.Title, p.URL = node.Object.MessageHeadline, node.Object.URL
-		p.Checks, p.Failed, running = node.Object.StatusCheckRollup.read()
+		p.Checks, p.Failed, running = node.Object.StatusCheckRollup.read(node.Retry != nil)
 		switch {
 		case len(p.Failed) > 0:
 			p.Status = "failing"

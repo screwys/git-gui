@@ -31,19 +31,25 @@ const prFragment = `fragment pr on PullRequest {
   timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 1) { nodes {
     ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
   } }
-  repository { nameWithOwner }
+  repository { nameWithOwner ` + retryField + ` }
   commits(last: 1) { nodes { commit { ...checks } } }
 }`
 
 const checksFragment = `fragment checks on Commit { statusCheckRollup { contexts(first: 100) { nodes {
   __typename
-  ... on CheckRun { name status conclusion detailsUrl startedAt completedAt }
+  ... on CheckRun { name status conclusion detailsUrl startedAt completedAt steps(first: 1) { totalCount } }
   ... on StatusContext { context state targetUrl startedAt: createdAt }
 } } } }`
 
 const stateQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { state } }
 }`
+
+// A repository with this workflow runs again each job cancelled before its first step, which never
+// got a runner (Rufin's reruns the run, or puts a merge queue entry back in the queue).
+const retryWorkflow = ".github/workflows/retry.yml"
+
+const retryField = `retry: object(expression: "HEAD:` + retryWorkflow + `") { oid }`
 
 var failedOutcomes = []string{"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 
@@ -86,6 +92,9 @@ type CheckNode struct {
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	TargetURL   string `json:"targetUrl"`
+	Steps       *struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"steps"`
 }
 
 // Check gives check runs and commit statuses one shape.
@@ -105,21 +114,27 @@ type checkRollup struct {
 	Contexts struct{ Nodes []CheckNode }
 }
 
-// read lists the checks, the names of the failed ones and whether any still runs.
-func (r *checkRollup) read() (checks []Check, failed []string, running bool) {
+// read lists the checks, the names of the failed ones and whether any still runs. With retried (the
+// repository has retryWorkflow), checks that failed beside a job that never got a runner still run.
+func (r *checkRollup) read(retried bool) (checks []Check, failed []string, running bool) {
 	checks, failed = []Check{}, []string{}
 	if r == nil {
 		return checks, failed, false
 	}
+	unstarted := false
 	for _, raw := range r.Contexts.Nodes {
 		check := raw.Check()
 		checks = append(checks, check)
+		unstarted = unstarted || check.Conclusion == "CANCELLED" && raw.Steps != nil && raw.Steps.TotalCount == 0
 		switch {
 		case check.Status != "COMPLETED":
 			running = true
 		case slices.Contains(failedOutcomes, check.Conclusion) && !slices.Contains(failed, check.Name):
 			failed = append(failed, check.Name)
 		}
+	}
+	if retried && unstarted && len(failed) > 0 {
+		return checks, []string{}, true
 	}
 	return checks, failed, running
 }
@@ -147,8 +162,11 @@ type prNode struct {
 			BeforeCommit *struct{ Oid string }
 		}
 	}
-	Repository struct{ NameWithOwner string }
-	Commits    struct {
+	Repository struct {
+		NameWithOwner string
+		Retry         *struct{ Oid string }
+	}
+	Commits struct {
 		Nodes []struct {
 			Commit struct{ StatusCheckRollup *checkRollup }
 		}
@@ -228,14 +246,14 @@ func (d *daemon) watchPRs(ctx context.Context) error {
 		open[pr.key()] = true
 		running := false
 		for _, commit := range node.Commits.Nodes {
-			pr.Checks, pr.Failed, running = commit.Commit.StatusCheckRollup.read()
+			pr.Checks, pr.Failed, running = commit.Commit.StatusCheckRollup.read(node.Repository.Retry != nil)
 		}
 		// The merge queue tests the PR on top of the base and the PRs ahead of it, and drops it when
 		// that fails; it is failing until a push or a new auto-merge request puts it back. Taking it
 		// out by hand (reason "manual") is no failure.
 		var queueFailed []string
 		if entry := node.MergeQueueEntry; entry != nil && entry.HeadCommit != nil {
-			_, queueFailed, _ = entry.HeadCommit.StatusCheckRollup.read()
+			_, queueFailed, _ = entry.HeadCommit.StatusCheckRollup.read(node.Repository.Retry != nil)
 		}
 		for _, removed := range node.TimelineItems.Nodes {
 			if node.MergeQueueEntry == nil && removed.Reason != "manual" && removed.BeforeCommit != nil && removed.BeforeCommit.Oid == node.HeadRefOid &&
