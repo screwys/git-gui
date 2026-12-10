@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -149,13 +150,20 @@ type window struct {
 	Opened  int64  `json:"opened"`
 }
 
-// owners says who wrote a path's edits: Lines[i] wrote the working copy's line i, Gaps[i] deleted
-// the lines that stood before line i (Gaps at the line count, those at the end). Sessions that
-// deleted lines at one place are joined by commas. "" is unowned.
+// owners says who wrote a path's edits: Lines[i] wrote the working copy's line i, and Removed[i]
+// lists, in order, who took out which of the base's lines just before line i (at the line count,
+// those at the end). "" is unowned.
 type owners struct {
-	Lines  []string       `json:"-"`
-	Gaps   map[int]string `json:"gaps,omitempty"`
-	Binary string         `json:"binary,omitempty"`
+	Lines   []string          `json:"-"`
+	Removed map[int][]removal `json:"removed,omitempty"`
+	Binary  string            `json:"binary,omitempty"`
+}
+
+// removal is lines of the base a session took out. A removal without lines is one the ledger
+// recorded before it kept them: its owner is known, not what it took out.
+type removal struct {
+	Who   string   `json:"o,omitempty"`
+	Lines []string `json:"lines,omitempty"`
 }
 
 type run struct {
@@ -184,6 +192,8 @@ func (o *owners) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		plainOwners
 		Runs []run `json:"runs"`
+		// Gaps named, joined by commas, the sessions that deleted lines before each line.
+		Gaps map[int]string `json:"gaps"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -192,6 +202,11 @@ func (o *owners) UnmarshalJSON(data []byte) error {
 	for _, r := range aux.Runs {
 		for range r.N {
 			o.Lines = append(o.Lines, r.Owner)
+		}
+	}
+	for g, all := range aux.Gaps {
+		for _, s := range strings.Split(all, ",") {
+			o.remove(g, removal{Who: s})
 		}
 	}
 	return nil
@@ -205,22 +220,18 @@ func (o *owners) line(i int) string {
 }
 
 func (o *owners) empty() bool {
-	return o.Binary == "" && len(o.Gaps) == 0 && !slices.ContainsFunc(o.Lines, func(s string) bool { return s != "" })
+	return o.Binary == "" && len(o.Removed) == 0 && !slices.ContainsFunc(o.Lines, func(s string) bool { return s != "" })
 }
 
-func addOwner(gaps map[int]string, gap int, who string) {
-	if who == "" {
+// remove notes removals just before line g, after those already there.
+func (o *owners) remove(g int, rs ...removal) {
+	if len(rs) == 0 {
 		return
 	}
-	all := strings.Split(gaps[gap], ",")
-	if gaps[gap] == "" {
-		all = nil
+	if o.Removed == nil {
+		o.Removed = map[int][]removal{}
 	}
-	if !slices.Contains(all, who) {
-		all = append(all, who)
-		slices.Sort(all)
-	}
-	gaps[gap] = strings.Join(all, ",")
+	o.Removed[g] = append(o.Removed[g], rs...)
 }
 
 // StateHome is $XDG_STATE_HOME.
@@ -440,6 +451,9 @@ func (l *ledger) apply(d fileDiff, who string) {
 	}
 }
 
+// shift moves the path's owners through a change made by who. The lines it writes are who's, and
+// so are the base's lines it takes out; replacing a line, who also takes over what that line's
+// writer took out at its place.
 func (o *owners) shift(hunks []hunk, who string) {
 	end := len(o.Lines)
 	for _, h := range hunks {
@@ -447,45 +461,99 @@ func (o *owners) shift(hunks []hunk, who string) {
 	}
 	old := make([]string, end)
 	copy(old, o.Lines)
+	pending := maps.Clone(o.Removed)
 	var lines []string
-	gaps := map[int]string{}
-	i := 0
+	removed := map[int][]removal{}
+	at, d := 0, 0 // the next old line, and how far the hunks so far moved it
+	keep := func(to int) {
+		for ; at < to; at++ {
+			if rs, ok := pending[at]; ok {
+				removed[at+d] = append(removed[at+d], rs...)
+				delete(pending, at)
+			}
+			lines = append(lines, old[at])
+		}
+	}
 	for _, h := range hunks {
-		lines = append(lines, old[i:h.OldStart]...)
+		keep(h.OldStart)
+		var taken []removal
+		for k := h.OldStart; k <= h.OldStart+h.OldLen; k++ {
+			if k == h.OldStart+h.OldLen && k > h.OldStart {
+				break // the removals before the line after the hunk stay before it
+			}
+			for _, r := range pending[k] {
+				if h.NewLen > 0 && k < h.OldStart+h.OldLen && old[k] != "" && r.Who == old[k] {
+					r.Who = who
+				}
+				taken = appendRemoval(taken, r)
+			}
+			delete(pending, k)
+			if k < h.OldStart+h.OldLen && old[k] == "" && k-h.OldStart < len(h.Old) {
+				taken = appendRemoval(taken, removal{Who: who, Lines: []string{h.Old[k-h.OldStart]}})
+			}
+		}
+		if len(taken) > 0 {
+			removed[h.NewStart] = append(removed[h.NewStart], taken...)
+		}
 		for range h.NewLen {
 			lines = append(lines, who)
 		}
-		if h.NewLen == 0 {
-			addOwner(gaps, h.NewStart, who)
-		}
-		i = h.OldStart + h.OldLen
+		at, d = h.OldStart+h.OldLen, h.NewStart+h.NewLen-h.OldStart-h.OldLen
 	}
-	lines = append(lines, old[i:]...)
-	for g, all := range o.Gaps {
-		for _, s := range strings.Split(all, ",") {
-			addOwner(gaps, movedGap(g, hunks), s)
-		}
+	keep(end)
+	for g, rs := range pending {
+		removed[g+d] = append(removed[g+d], rs...)
 	}
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	o.Lines, o.Gaps = lines, gaps
+	o.Lines, o.Removed = lines, removed
 }
 
-// movedGap is where the gap before old line g is after the hunks; one inside replaced lines joins
-// what replaced them.
-func movedGap(g int, hunks []hunk) int {
-	d := 0
-	for _, h := range hunks {
-		if g <= h.OldStart {
-			return g + d
-		}
-		if g < h.OldStart+h.OldLen {
-			return h.NewStart
-		}
-		d = h.NewStart + h.NewLen - h.OldStart - h.OldLen
+// appendRemoval adds r to rs, joining it to the last removal when the same owner made both.
+func appendRemoval(rs []removal, r removal) []removal {
+	if n := len(rs); n > 0 && rs[n-1].Who == r.Who && len(rs[n-1].Lines) > 0 && len(r.Lines) > 0 {
+		rs[n-1].Lines = append(slices.Clip(rs[n-1].Lines), r.Lines...)
+		return rs
 	}
-	return g + d
+	return append(rs, r)
+}
+
+// align lines up the removals at the hunk with the base's lines it takes out, in order. It keeps
+// those the hunk still takes out, dropping one whose lines the base no longer holds, as after a
+// publish or sync, and those the ledger kept no lines of. exact says every line the hunk takes out
+// is one of a kept removal's.
+func (o *owners) align(h hunk) (kept map[int][]removal, exact bool) {
+	kept = map[int][]removal{}
+	exact = true
+	next := 0 // the first of the hunk's taken-out lines no removal accounts for
+	for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
+		for _, r := range o.removals(g) {
+			if len(r.Lines) == 0 {
+				kept[g] = append(kept[g], r)
+				exact = false
+				continue
+			}
+			at := next
+			for at+len(r.Lines) <= len(h.Old) && !slices.Equal(h.Old[at:at+len(r.Lines)], r.Lines) {
+				at++
+			}
+			if at+len(r.Lines) > len(h.Old) {
+				continue
+			}
+			exact = exact && at == next
+			kept[g] = append(kept[g], r)
+			next = at + len(r.Lines)
+		}
+	}
+	return kept, exact && next == len(h.Old)
+}
+
+func (o *owners) removals(g int) []removal {
+	if o == nil {
+		return nil
+	}
+	return o.Removed[g]
 }
 
 // normalize keeps the owners of what the working copy changes now; published, reverted and
@@ -497,7 +565,7 @@ func (l *ledger) normalize(edits []fileDiff) {
 		if o == nil {
 			continue
 		}
-		n := &owners{Binary: o.Binary, Gaps: map[int]string{}}
+		n := &owners{Binary: o.Binary}
 		if !d.Binary {
 			n.Binary = ""
 			for _, h := range d.Hunks {
@@ -507,10 +575,9 @@ func (l *ledger) normalize(edits []fileDiff) {
 					}
 					n.Lines[i] = o.line(i)
 				}
-				for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
-					if all, ok := o.Gaps[g]; ok {
-						n.Gaps[g] = all
-					}
+				kept, _ := o.align(h)
+				for g, rs := range kept {
+					n.remove(g, rs...)
 				}
 			}
 		}
@@ -551,7 +618,7 @@ func diffOf(root, to string, args ...string) ([]fileDiff, error) {
 		lines := splitLines(content)
 		if r.from != "" {
 			// What the old path held is the new one's lines with the changes undone.
-			old := revert(lines, r.hunks)
+			old := revert(lines, r.hunks, nil)
 			diffs = append(diffs, fileDiff{Path: r.from, Deleted: true, Hunks: []hunk{{OldLen: len(old), Old: old}}})
 		}
 		diffs = append(diffs, fileDiff{Path: r.to, Added: true, Hunks: []hunk{{NewLen: len(lines)}}})
@@ -687,17 +754,18 @@ func splitLines(content []byte) []string {
 	return lines
 }
 
-// revert undoes the hunks, which keep is true for, in the lines they produced.
-func revert(lines []string, hunks []hunk, keep ...func(hunk) bool) []string {
+// revert undoes the hunks in the lines they produced, putting in place of each what with gives
+// for it, or without with the lines it took out.
+func revert(lines []string, hunks []hunk, with func(i int, h hunk) []string) []string {
 	var out []string
 	at := 0
-	for _, h := range hunks {
+	for i, h := range hunks {
 		if h.NewStart > len(lines) || h.NewStart+h.NewLen > len(lines) {
 			break
 		}
 		out = append(out, lines[at:h.NewStart]...)
-		if len(keep) > 0 && keep[0](h) {
-			out = append(out, lines[h.NewStart:h.NewStart+h.NewLen]...)
+		if with != nil {
+			out = append(out, with(i, h)...)
 		} else {
 			out = append(out, h.Old...)
 		}
@@ -713,14 +781,10 @@ func (o *owners) whose(h hunk) []string {
 		set[o.line(i)] = true
 	}
 	deleted := false
-	if o != nil {
-		for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
-			if all, ok := o.Gaps[g]; ok {
-				deleted = true
-				for _, s := range strings.Split(all, ",") {
-					set[s] = true
-				}
-			}
+	for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
+		for _, r := range o.removals(g) {
+			deleted = true
+			set[r.Who] = true
 		}
 	}
 	if h.NewLen == 0 && !deleted {
@@ -756,9 +820,11 @@ type picked struct {
 }
 
 // pick brings the ledger up to date and builds each path from its base and the session's own
-// hunks. It refuses a path with a hunk the session shares with another or that nobody or several
-// sessions may have written. Without a session, every hunk is taken. With every, a path holding
-// only other sessions' hunks is built too, as its base.
+// edits. A hunk the session wrote with others gives only its lines, and keeps the base's lines
+// the others took out. It refuses a path with a hunk nobody or several sessions at once may have
+// written, or one where the ledger cannot tell whose the lines it takes out are. Without a
+// session, every hunk is taken. With every, a path holding only other sessions' hunks is built
+// too, as its base.
 func (c Checkout) pick(session string, paths []string, every bool) ([]picked, error) {
 	var out []picked
 	var refused []string
@@ -790,21 +856,37 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 			if !slices.Contains(paths, d.Path) {
 				continue // the other side of a rename
 			}
+			var lines []string
+			if !d.Deleted {
+				content, err := fileAt(c.Root, l.Commit, d.Path)
+				if err != nil {
+					return err
+				}
+				lines = splitLines(content)
+			}
 			before := len(refused)
 			o := l.Files[d.Path]
-			own := map[int]bool{}
+			own := map[int]bool{}        // the hunks the session wrote alone
+			shared := map[int][]string{} // what each hunk the session wrote with others gives
 			for i, h := range d.Hunks {
 				who := l.whose(o, h, d.Binary)
 				problem := ""
 				switch {
 				case session == "" || slices.Equal(who, []string{session}):
 					own[i] = true
-				case slices.Contains(who, session):
-					problem = "also written by " + others(who, session)
 				case slices.Contains(who, ambiguous):
 					problem = "ambiguous: written while several sessions' tool calls ran"
 				case slices.Contains(who, ""):
 					problem = "unowned: written outside any session's tool call"
+				case !slices.Contains(who, session):
+				case d.Binary:
+					problem = "also written by " + others(who, session)
+				default:
+					if part, ok := l.split(o, h, lines, session); ok {
+						shared[i] = part
+					} else {
+						problem = "also written by " + others(who, session) + ", which took out lines there too"
+					}
 				}
 				if problem != "" {
 					name := h.name(d.Path)
@@ -814,7 +896,7 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 					refused = append(refused, name+" "+problem)
 				}
 			}
-			if len(own) == 0 && !every {
+			if len(own)+len(shared) == 0 && !every {
 				if len(refused) == before {
 					fmt.Printf("%s holds only other sessions' edits; it stays here (\"git-gui claim --all %s\" takes them).\n", d.Path, d.Path)
 				}
@@ -822,17 +904,22 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 			}
 			p := picked{path: d.Path, exists: !(d.Deleted && len(own) == len(d.Hunks))}
 			switch {
-			case !d.Deleted:
+			case d.Binary && !d.Deleted:
 				content, err := fileAt(c.Root, l.Commit, d.Path)
 				if err != nil {
 					return err
 				}
 				p.content = content
-				if !d.Binary {
-					p.content = []byte(strings.Join(revertOwn(splitLines(content), d.Hunks, own), ""))
-				}
-			case p.exists:
-				p.content = []byte(strings.Join(revertOwn(nil, d.Hunks, own), ""))
+			case !d.Binary && p.exists:
+				p.content = []byte(strings.Join(revert(lines, d.Hunks, func(i int, h hunk) []string {
+					switch {
+					case own[i]:
+						return lines[h.NewStart : h.NewStart+h.NewLen]
+					case shared[i] != nil:
+						return shared[i]
+					}
+					return h.Old
+				}), ""))
 			}
 			if info, err := os.Lstat(filepath.Join(c.Root, d.Path)); err == nil {
 				p.mode = info.Mode()
@@ -858,9 +945,26 @@ func (c Checkout) pick(session string, paths []string, every bool) ([]picked, er
 	return out, nil
 }
 
-func revertOwn(lines []string, hunks []hunk, own map[int]bool) []string {
-	i := -1
-	return revert(lines, hunks, func(hunk) bool { i++; return own[i] })
+// split builds what a hunk the session wrote with other sessions gives it: its own lines, and the
+// base's lines that others took out. ok is false when the ledger cannot tell whose the lines the
+// hunk takes out are.
+func (l *ledger) split(o *owners, h hunk, lines []string, session string) (part []string, ok bool) {
+	kept, exact := o.align(h)
+	if !exact {
+		return nil, false
+	}
+	part = []string{}
+	for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
+		for _, r := range kept[g] {
+			if l.heir(r.Who) != session {
+				part = append(part, r.Lines...)
+			}
+		}
+		if g < h.NewStart+h.NewLen && l.heir(o.line(g)) == session {
+			part = append(part, lines[g])
+		}
+	}
+	return part, true
 }
 
 func (o *owners) binaryOwner() string {
@@ -973,9 +1077,6 @@ func Claim(dir, session, path string, from, to int, all bool) (int, error) {
 			if o == nil {
 				o = &owners{}
 			}
-			if o.Gaps == nil {
-				o.Gaps = map[int]string{}
-			}
 			if d.Binary {
 				if takes(l.whose(o, hunk{}, true)) {
 					o.Binary = session
@@ -1001,23 +1102,13 @@ func Claim(dir, session, path string, from, to int, all bool) (int, error) {
 					}
 				}
 				for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
-					if owners, ok := o.Gaps[g]; ok && !all {
-						kept := slices.DeleteFunc(strings.Split(owners, ","), func(s string) bool { return s == ambiguous })
-						if len(kept) == len(strings.Split(owners, ",")) {
-							continue
+					for i, r := range o.removals(g) {
+						if all || r.Who == "" || r.Who == ambiguous {
+							o.Removed[g][i].Who = session
 						}
-						delete(o.Gaps, g)
-						for _, s := range kept {
-							addOwner(o.Gaps, g, s)
-						}
-						addOwner(o.Gaps, g, session)
-					} else if ok {
-						o.Gaps[g] = session
 					}
 				}
-				if h.NewLen == 0 {
-					addOwner(o.Gaps, h.NewStart, session)
-				}
+				l.settle(o, h, session)
 			}
 			l.Files[path] = o
 		}
@@ -1083,22 +1174,26 @@ func (c Checkout) returning(branch, revset string, op func() error) error {
 			if o == nil {
 				o = &owners{}
 			}
-			if o.Gaps == nil {
-				o.Gaps = map[int]string{}
-			}
 			if d.Binary && had[d.Path] == nil {
 				o.Binary = who
 			}
-			for at := range covered(d) {
-				switch {
-				case had[d.Path][at] || d.Binary:
-				case at < 0:
-					addOwner(o.Gaps, -at-1, who)
-				default:
-					for len(o.Lines) <= at {
-						o.Lines = append(o.Lines, "")
+			for _, h := range d.Hunks {
+				if d.Binary {
+					break
+				}
+				fresh := false
+				for i := h.NewStart; i < h.NewStart+h.NewLen; i++ {
+					if !had[d.Path][i] {
+						for len(o.Lines) <= i {
+							o.Lines = append(o.Lines, "")
+						}
+						o.Lines[i] = who
+						fresh = true
 					}
-					o.Lines[at] = who
+				}
+				deletion := h.NewLen == 0 && !had[d.Path][-h.NewStart-1]
+				if (fresh || deletion) && !l.settle(o, h, who) && deletion {
+					o.remove(h.NewStart, removal{Who: who})
 				}
 			}
 			if !o.empty() {
@@ -1107,6 +1202,30 @@ func (c Checkout) returning(branch, revset string, op func() error) error {
 		}
 		return nil
 	})
+}
+
+// settle gives the lines the hunk takes out to who when all else in it is who's, so that a later
+// split can tell them apart, and says whether it did.
+func (l *ledger) settle(o *owners, h hunk, who string) bool {
+	for i := h.NewStart; i < h.NewStart+h.NewLen; i++ {
+		if l.heir(o.line(i)) != who {
+			return false
+		}
+	}
+	for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
+		for _, r := range o.removals(g) {
+			if l.heir(r.Who) != who {
+				return false
+			}
+		}
+	}
+	for g := h.NewStart; g <= h.NewStart+h.NewLen; g++ {
+		delete(o.Removed, g)
+	}
+	if h.OldLen > 0 {
+		o.remove(h.NewStart, removal{Who: who, Lines: slices.Clone(h.Old)})
+	}
+	return true
 }
 
 // covered lists the working-copy lines a path's diff changes, and as -g-1 the gaps g its

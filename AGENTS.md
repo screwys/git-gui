@@ -97,14 +97,20 @@ while testing against real repositories.
   the line owners of `$XDG_STATE_HOME/git-gui/hunks/<workspace>.json` through the diff since the
   last record, giving
   it to the one session with a call open (one naming the file wins over Bash), `*` for several and
-  `""` for none, then keeps only owners of lines `jj diff -r @` still changes. Claude Code gives a
+  `""` for none. The base's lines a change takes out are kept, with their text, as `removed` before
+  the line they stood at; one replacing another session's line takes over what that line had
+  taken out. Then the ledger keeps only owners of lines `jj diff -r @` still changes, and the
+  removals whose text the base still holds there, so a publish or sync drops those it landed.
+  Claude Code gives a
   continued conversation a new session ID and lists the old ones in its transcript's
   `derived-from` record; the ledger's `sessions` keeps them with each ID's first and last hook,
   and `heir` passes an old ID's hunks to the new one unless the old one ran a hook after the new
   one's first (a fork working beside it). Publish takes the
-  session from `CLAUDE_CODE_SESSION_ID` or `--session` and refuses a named path with a mixed,
-  ambiguous or unowned hunk; `git-gui claim` takes the last two, `claim --all` every hunk, other
-  sessions' included. Without a session paths go
+  session from `CLAUDE_CODE_SESSION_ID` or `--session`. A hunk it wrote with other sessions
+  (their edits touch) gives only its own lines and keeps the base's lines the others took out;
+  it is refused only when the ledger cannot tell whose the taken-out lines are (a ledger's old
+  `gaps` entries kept no text). A named path with an ambiguous or unowned hunk is refused;
+  `git-gui claim` takes those, `claim --all` every hunk, other sessions' included. Without a session paths go
   whole. The window's publish tab lists the sessions with uncommitted hunks (`publish.Owners`,
   read from the ledger without a snapshot, titled from the `customTitle` at the end of each
   session's transcript under `~/.claude/projects`), lets only the picked session's files be checked,

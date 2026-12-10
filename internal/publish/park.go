@@ -94,8 +94,10 @@ func (c Checkout) edited(session string) ([]string, error) {
 		}
 		for path, o := range l.Files {
 			writers := append([]string{o.Binary}, o.Lines...)
-			for _, all := range o.Gaps {
-				writers = append(writers, strings.Split(all, ",")...)
+			for _, rs := range o.Removed {
+				for _, r := range rs {
+					writers = append(writers, r.Who)
+				}
 			}
 			if slices.ContainsFunc(writers, func(s string) bool { return s != "" && s != ambiguous && l.heir(s) == session }) {
 				paths = append(paths, path)

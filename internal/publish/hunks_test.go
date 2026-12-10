@@ -127,11 +127,14 @@ func TestPublishTakesOnlyTheSessionsHunks(t *testing.T) {
 		t.Fatalf("the working copy keeps %s", left)
 	}
 
-	// a's line next to b's mixes their hunk; an edit made while both ran is ambiguous, one made
-	// while neither ran unowned.
+	// a's line next to b's shares their hunk, and each takes its own line of it; an edit made
+	// while both ran is ambiguous, one made while neither ran unowned.
 	edit("a", "", "1", "A", "3", "4", "5", "6", "a", "B", "9")
-	if _, err := c.pick("a", []string{"f"}, false); err == nil || !strings.Contains(err.Error(), "f:7-8 also written by session b") {
-		t.Fatalf("overlap: %v", err)
+	if got := s.picked("a"); got != "1\nA\n3\n4\n5\n6\na\n8\n9\n" {
+		t.Fatalf("a picked %q", got)
+	}
+	if got := s.picked("b"); got != "1\nA\n3\n4\n5\n6\n7\nB\n9\n" {
+		t.Fatalf("b picked %q", got)
 	}
 	write("1", "A", "3", "4", "5", "6", "7", "B", "9")
 	record(Event{Session: "a", Call: "1", Start: true})
@@ -171,6 +174,92 @@ func TestPublishTakesOnlyTheSessionsHunks(t *testing.T) {
 	}
 	if got := string(picks[0].content); got != "1\nA\n3\nx\n5\na\n7\naB\n9\n10\n" {
 		t.Fatalf("picked %q", got)
+	}
+}
+
+// publish moves the session's edits of f into a new parent of @, as a publish does.
+func (s *scratch) publish(session string) {
+	s.t.Helper()
+	picks, err := s.c.pick(session, []string{"f"}, false)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	base, _ := s.c.base()
+	change, err := newChange(s.root, session+"'s change", base)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.c.addParent(change); err != nil {
+		s.t.Fatal(err)
+	}
+	tool, cleanup, err := s.c.stage(picks)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.run(append(append([]string{"squash", "--from", "@", "--into", change}, tool...), "f")...)
+	cleanup()
+}
+
+// Sessions whose edits touch share a hunk; each takes its own lines of it, and the base's lines
+// the others took out stay.
+func TestPublishSplitsSharedHunks(t *testing.T) {
+	s := newScratch(t)
+	// Lines added next to each other.
+	s.edit("a", "", "1", "2", "3", "4", "5", "a", "6", "7", "8", "9")
+	s.edit("b", "f", "1", "2", "3", "4", "5", "a", "b", "6", "7", "8", "9")
+	if got := s.picked("a"); got != "1\n2\n3\n4\n5\na\n6\n7\n8\n9\n" {
+		t.Fatalf("a picked %q", got)
+	}
+	if got := s.picked("b"); got != "1\n2\n3\n4\n5\nb\n6\n7\n8\n9\n" {
+		t.Fatalf("b picked %q", got)
+	}
+	// A line changed next to one added, and a line taken out next to both.
+	s.edit("a", "", "1", "2", "A", "4", "5", "a", "b", "6", "7", "8", "9")
+	s.edit("b", "f", "1", "2", "A", "x", "4", "5", "a", "b", "6", "7", "8", "9")
+	s.edit("c", "f", "1", "A", "x", "4", "5", "a", "b", "6", "7", "8", "9")
+	if got := s.picked("a"); got != "1\n2\nA\n4\n5\na\n6\n7\n8\n9\n" {
+		t.Fatalf("a picked %q", got)
+	}
+	if got := s.picked("b"); got != "1\n2\n3\nx\n4\n5\nb\n6\n7\n8\n9\n" {
+		t.Fatalf("b picked %q", got)
+	}
+	if got := s.picked("c"); got != "1\n3\n4\n5\n6\n7\n8\n9\n" {
+		t.Fatalf("c picked %q", got)
+	}
+	// Once a's lines are published, the base holds them and the hunks left are b's and c's.
+	s.publish("a")
+	s.record(Event{})
+	if got := s.picked("b"); got != "1\n2\nA\nx\n4\n5\na\nb\n6\n7\n8\n9\n" {
+		t.Fatalf("b picked %q after a published", got)
+	}
+	if got := s.picked("c"); got != "1\nA\n4\n5\na\n6\n7\n8\n9\n" {
+		t.Fatalf("c picked %q after a published", got)
+	}
+	// Rewriting another session's line makes the line and what it replaced the rewriter's.
+	s.edit("a", "", "1", "A", "x", "4", "5", "a", "b", "6", "7", "8", "a9")
+	s.edit("b", "f", "1", "A", "x", "4", "5", "a", "b", "6", "7", "8", "b9")
+	if got := s.picked("b"); got != "1\n2\nA\nx\n4\n5\na\nb\n6\n7\n8\nb9\n" {
+		t.Fatalf("b picked %q after rewriting a's line", got)
+	}
+}
+
+// A deletion the ledger recorded before it kept the lines taken out still names its owner, but
+// cannot be split from another session's edit beside it.
+func TestOldDeletionsAreNotSplit(t *testing.T) {
+	s := newScratch(t)
+	s.edit("b", "f", "1", "2", "3", "4", "b", "6", "7", "8", "9")
+	file := ledgerPath(s.root)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The line taken out before b's, as an older ledger noted it.
+	old := strings.Replace(string(data), `"f":{`, `"f":{"gaps":{"4":"a"},`, 1)
+	if err := os.WriteFile(file, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.c.pick("b", []string{"f"}, false); err == nil || !strings.Contains(err.Error(), "f:5 also written by session a, which took out lines there too") {
+		t.Fatalf("old deletion: %v", err)
 	}
 }
 
