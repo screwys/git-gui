@@ -3,6 +3,7 @@ package ui
 import (
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
+	"github.com/diamondburned/gotk4/pkg/pango"
 )
 
 // Colours carry meaning everywhere: green added or passed, red deleted or failed, blue running,
@@ -43,8 +44,11 @@ func setPill(label *gtk.Label, text, state string) {
 	label.AddCSSClass(state)
 }
 
+// newPill makes a status label; it ellipsizes, so a changing status such as a running timer never
+// moves the minimum width of the row it sits in.
 func newPill() *gtk.Label {
 	label := gtk.NewLabel("Idle")
+	label.SetEllipsize(pango.EllipsizeEnd)
 	label.AddCSSClass("pill")
 	label.AddCSSClass("idle")
 	return label

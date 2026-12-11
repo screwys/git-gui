@@ -10,6 +10,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
+	"github.com/diamondburned/gotk4/pkg/pango"
 
 	"github.com/screwys/git-gui/internal/client"
 	"github.com/screwys/git-gui/internal/daemon"
@@ -77,6 +78,7 @@ func (t *Terminal) shellPage() gtk.Widgetter {
 	header.SetMarginTop(4)
 	title := gtk.NewLabel("Command Runner")
 	title.AddCSSClass("heading")
+	title.SetEllipsize(pango.EllipsizeEnd)
 	t.shellPill = newPill()
 	setPill(t.shellPill, "Ready", "idle")
 	t.shellStop = gtk.NewButtonWithLabel("Stop")
@@ -205,6 +207,7 @@ func newJobPage(repo, key, program, title string, other ...string) *jobPage {
 	header.SetMarginTop(4)
 	heading := gtk.NewLabel(title)
 	heading.AddCSSClass("heading")
+	heading.SetEllipsize(pango.EllipsizeEnd)
 	p.pill = newPill()
 	p.pill.SetVisible(false)
 	p.pause = gtk.NewButtonWithLabel("Pause")
