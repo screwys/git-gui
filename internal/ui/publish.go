@@ -187,7 +187,7 @@ func NewPublishTab(repo string) *PublishTab {
 	branchRow.Append(gtk.NewLabel("onto"))
 	branchRow.Append(t.base)
 	t.checkMode = gtk.NewDropDownFromStrings([]string{"Focused", "Full", "None"})
-	t.checkMode.SetTooltipText("Focused runs the checks for what changed, Full the full check command (--full), None commits and publishes without formatting, generation or local checks (--instant)")
+	t.checkMode.SetTooltipText("Focused runs the checks for what changed, Full the full check command (--full), None publishes without local checks; formatting and generated files are still refreshed (--instant)")
 	t.autoMerge = gtk.NewCheckButtonWithLabel("Auto-merge")
 	t.autoMerge.SetActive(appConfig.DefaultAutoMerge)
 	t.action = actionButton("Publish PR", "Resume PR", "Publishing…")

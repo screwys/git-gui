@@ -67,7 +67,7 @@ Options, anywhere on the line ("--" ends them):
   --body-file PATH  PR body read from PATH
   --run COMMAND     Run COMMAND in the publish workspace and publish what it changes
   --full            Run the full check command instead of the check command
-  --instant         No generation and no checks
+  --instant         No local checks (formatting and generated files are still refreshed)
   --no-auto-merge   Leave auto-merge off
   --keep-commits    Publish the branch's commits as they are instead of folding them into one
   --session ID      The Claude Code session publishing (default: $CLAUDE_CODE_SESSION_ID)

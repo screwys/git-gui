@@ -21,7 +21,8 @@ import (
 )
 
 // Options is one publish. Generate, Check and FullCheck are shell commands run in the publish
-// workspace; Check gets the base ref as its last argument.
+// workspace; Check gets the base ref as its last argument. Generate always runs, since a stale
+// generated file fails CI; Instant skips only the checks.
 type Options struct {
 	Base, Branch, Title string
 	PR                  int      // publish onto this open PR's branch, a contributor's fork included
@@ -418,7 +419,7 @@ func Publish(dir string, o Options) (Result, error) {
 			return Result{}, err
 		}
 	}
-	if !o.Instant && o.Generate != "" {
+	if o.Generate != "" {
 		if err := shell(work, nil, o.Generate); err != nil {
 			return Result{}, err
 		}
