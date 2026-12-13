@@ -470,8 +470,9 @@ func Publish(dir string, o Options) (Result, error) {
 	}
 
 	// Commits only GitHub has are someone else's, unless jj here rewrote or abandoned them, as sync
-	// does to a branch built on one that merged.
-	if head != "" && exists(root, fmt.Sprintf("(::%s ~ ::%s) & ::visible_heads()", head, change)) {
+	// does to a branch built on one that merged, or they are the base's, as GitHub's Update branch
+	// merges them in.
+	if head != "" && exists(root, fmt.Sprintf("(::%s ~ ::%s ~ ::%s) & ::visible_heads()", head, change, trunk)) {
 		return result, fmt.Errorf("%s has commits this branch lacks; merge them and publish again", branch)
 	}
 	if err := runChecks(work, "origin/"+o.Base, o); err != nil {
