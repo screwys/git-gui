@@ -137,14 +137,15 @@ func (d *daemon) advance(s *Schedule, prState string) {
 }
 
 // advanceQueued starts a queued publish once every branch it waits for was pushed and GitHub no
-// longer lists its PR open; the publish's fetch then takes the merged ones out.
+// longer lists its PR open, or once they merged and nothing is below it; the publish's fetch then
+// takes the merged ones out. A branch dequeued or pushed by hand is no longer queued.
 func (d *daemon) advanceQueued(s *Schedule) {
 	branches := map[string]publish.Branch{}
 	for _, b := range publish.Branches(s.Job.Cwd, d.base) {
 		branches[b.Name] = b
 	}
 	own, ok := branches[s.Branch]
-	if !ok || !own.Queued() {
+	if !ok || own.Pushed {
 		s.set("cancelled", "No longer queued")
 		return
 	}
