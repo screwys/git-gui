@@ -240,11 +240,13 @@ func Publish(dir string, o Options) (Result, error) {
 	local := exists(root, bookmark(branch)) && (hasRef(root, publishedRefs+branch) || head != "")
 	// The checkout holds someone else's PR as it should merge: its files go out as they are here.
 	if o.PR != 0 && head != "" && o.Title != "" {
-		theirs, err := files(root, fmt.Sprintf("::%s ~ ::%s", head, trunk))
+		// From the fork point, as GitHub shows it: a PR that merged the base has commits jj cannot
+		// diff as one revset.
+		out, err := jjOut(root, "diff", "--name-only", "--from", fmt.Sprintf("fork_point(%s | %s)", head, trunk), "--to", head)
 		if err != nil {
 			return Result{}, err
 		}
-		for _, f := range theirs {
+		for _, f := range strings.Fields(out) {
 			if !slices.Contains(o.Paths, f) {
 				o.Paths = append(o.Paths, f)
 			}
