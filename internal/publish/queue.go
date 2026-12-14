@@ -37,11 +37,12 @@ func branchOf(root, name, trunk string) Branch {
 }
 
 // below lists the open branches name builds on: those whose bookmark it descends from, and those
-// whose own commits it holds, as it does once such a branch moved on past the commit it was built on.
+// whose own commits it holds, as it does once such a branch moved on past the commit it was built on,
+// such as a merge of the base GitHub added that the working copy is not on.
 // What name pushed is its own, though a branch built on it holds that too once name moved on.
 func below(root, name, trunk string) []string {
 	out, _ := ancestors(root, name, trunk)
-	others, _ := names(root, fmt.Sprintf("((%s..@) & bookmarks()) ~ ::%s ~ %s::", trunk, bookmark(name), bookmark(name)))
+	others, _ := names(root, fmt.Sprintf("(bookmarks() ~ ::%s) ~ ::%s ~ %s::", trunk, bookmark(name), bookmark(name)))
 	for _, other := range others {
 		theirs, _ := ancestors(root, other, trunk)
 		pushed := fmt.Sprintf("::%s ~ ::%s", remote(name, "origin"), remote(other, "origin"))
