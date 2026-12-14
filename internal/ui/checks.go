@@ -15,6 +15,7 @@ import (
 
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
+	"github.com/diamondburned/gotk4/pkg/pango"
 
 	"github.com/screwys/git-gui/internal/client"
 	"github.com/screwys/git-gui/internal/config"
@@ -34,12 +35,17 @@ type trackedPR struct {
 
 // ChecksView shows one pull request's checks. The daemon watches the user's open PRs and keeps
 // their checks in daemon.json, which the view reads whenever it changes. A PR the daemon does not
-// list (someone else's, or merged or closed) is fetched once with gh, never polled.
+// list (someone else's, or merged or closed) is fetched once with gh, never polled. The title is
+// a picker of the shown PR and the daemon's other open PRs of the repository.
 type ChecksView struct {
 	Root     *gtk.Box
 	repo     string
 	slug     string
-	title    *gtk.Label
+	picker   *gtk.DropDown
+	choices  *gtk.StringList
+	options  []prOption // the picker's entries
+	filling  bool       // the picker is being refilled
+	none     string     // the picker's text without a PR
 	pill     *gtk.Label
 	open     *gtk.Button
 	admin    *gtk.Button
@@ -58,17 +64,36 @@ type ChecksView struct {
 	OnChecks func(number int, checks []daemon.Check) // every result, for the output tab choice
 }
 
+// prOption is one entry of the PR picker; number 0 stands for no PR.
+type prOption struct {
+	number     int
+	text       string
+	title, url string
+}
+
 // NewChecksView builds the view for repo's pull requests.
 func NewChecksView(repo string) *ChecksView {
-	v := &ChecksView{Root: gtk.NewBox(gtk.OrientationVertical, 6), repo: repo, slug: git.RemoteSlug(repo)}
+	v := &ChecksView{Root: gtk.NewBox(gtk.OrientationVertical, 6), repo: repo, slug: git.RemoteSlug(repo), none: "No active PR detected"}
 	margins(v.Root, 6)
 	// The title has its own line, so the buttons never squeeze it down to "PR ...".
 	header := gtk.NewBox(gtk.OrientationHorizontal, 8)
-	v.title = gtk.NewLabel("No active PR detected")
-	v.title.AddCSSClass("heading")
-	v.title.SetXAlign(0)
-	v.title.SetHExpand(true)
-	v.title.SetEllipsize(3)
+	v.choices = gtk.NewStringList(nil)
+	v.picker = gtk.NewDropDown(v.choices, nil)
+	v.picker.SetFactory(labelFactory(func(item *gtk.ListItem, label *gtk.Label) {
+		label.SetText(v.choices.String(item.Position()))
+		label.AddCSSClass("heading")
+		label.SetEllipsize(pango.EllipsizeEnd)
+	}))
+	v.picker.SetListFactory(labelFactory(func(item *gtk.ListItem, label *gtk.Label) {
+		label.SetText(v.choices.String(item.Position()))
+	}))
+	v.picker.SetHExpand(true)
+	v.picker.NotifyProperty("selected", func() {
+		if i := int(v.picker.Selected()); !v.filling && i < len(v.options) && v.options[i].number != v.Number {
+			o := v.options[i]
+			v.SetPR(o.number, o.title, o.url, "OPEN")
+		}
+	})
 	v.pill = newPill()
 	refresh := gtk.NewButtonWithLabel("Refresh")
 	refresh.ConnectClicked(v.Refresh)
@@ -85,7 +110,7 @@ func NewChecksView(repo string) *ChecksView {
 	header.Append(refresh)
 	header.Append(v.open)
 	header.Append(v.admin)
-	v.Root.Append(v.title)
+	v.Root.Append(v.picker)
 	v.Root.Append(header)
 	v.progress = gtk.NewProgressBar()
 	v.Root.Append(v.progress)
@@ -105,7 +130,11 @@ func NewChecksView(repo string) *ChecksView {
 	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
 	v.Root.Append(scroll)
 
-	onDaemonState(func(daemon.State) { v.update(false) })
+	onDaemonState(func(daemon.State) {
+		v.update(false)
+		v.fillPicker()
+	})
+	v.fillPicker()
 	return v
 }
 
@@ -129,8 +158,8 @@ func (v *ChecksView) Clear() {
 	v.fetches++
 	v.Number, v.Title, v.URL, v.State, v.watched, v.saved = 0, "", "", "", false, trackedPR{}
 	v.showChecks(nil)
-	v.title.SetText("No pull request for this branch")
-	v.title.SetTooltipText("")
+	v.none = "No pull request for this branch"
+	v.fillPicker()
 	v.open.SetSensitive(false)
 	v.admin.SetSensitive(false)
 	v.admin.SetLabel("Admin Merge")
@@ -243,15 +272,7 @@ func (v *ChecksView) apply(title, url, state string, checks []daemon.Check) {
 }
 
 func (v *ChecksView) showHeader() {
-	text := "PR #" + strconv.Itoa(v.Number)
-	if v.State != "" {
-		text += " (" + capitalize(v.State) + ")"
-	}
-	if v.Title != "" {
-		text += ": " + v.Title
-	}
-	v.title.SetText(text)
-	v.title.SetTooltipText(text)
+	v.fillPicker()
 	v.open.SetSensitive(v.URL != "")
 	v.admin.SetSensitive(v.State == "OPEN")
 	v.admin.SetLabel("Admin Merge #" + strconv.Itoa(v.Number))
@@ -259,6 +280,46 @@ func (v *ChecksView) showHeader() {
 		v.saved = saved
 		config.Set("rufin_tracked_pr", saved)
 	}
+}
+
+// fillPicker lists the shown PR, with its state, and the daemon's other open PRs of the
+// repository, newest first.
+func (v *ChecksView) fillPicker() {
+	var options []prOption
+	if v.Number != 0 {
+		options = append(options, prOption{v.Number, prText(v.Number, v.State, v.Title), v.Title, v.URL})
+	}
+	for _, pr := range client.State().PRs {
+		if pr.Number != v.Number && strings.EqualFold(pr.Repo, v.slug) {
+			options = append(options, prOption{pr.Number, prText(pr.Number, "", pr.Title), pr.Title, pr.URL})
+		}
+	}
+	slices.SortFunc(options, func(a, b prOption) int { return b.number - a.number })
+	if v.Number == 0 {
+		options = slices.Insert(options, 0, prOption{text: v.none})
+	}
+	texts := make([]string, len(options))
+	for i, o := range options {
+		texts[i] = o.text
+	}
+	v.options = options
+	v.filling = true
+	setStrings(v.choices, texts)
+	v.picker.SetSelected(uint(slices.IndexFunc(options, func(o prOption) bool { return o.number == v.Number })))
+	v.filling = false
+	v.picker.SetSensitive(len(options) > 1)
+	v.picker.SetTooltipText(options[v.picker.Selected()].text)
+}
+
+func prText(number int, state, title string) string {
+	text := "PR #" + strconv.Itoa(number)
+	if state != "" {
+		text += " (" + capitalize(state) + ")"
+	}
+	if title != "" {
+		text += ": " + title
+	}
+	return text
 }
 
 // showChecks fills the table, progress and pill; nil empties the table only.

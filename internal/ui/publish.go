@@ -101,6 +101,7 @@ type PublishTab struct {
 	shown      []git.File // every row: the branch's changes since its base, then the rest
 	left       string     // the comparison's base commit; "" when the branch comparison failed
 	context    string     // the branch the banner, checks and body describe
+	found      int        // the branch's PR discovery found; the checks show another one picked
 	draftTitle string
 	lookups    int // drops PR lookups that a newer one replaced
 	stage      string
@@ -283,6 +284,7 @@ func NewPublishTab(repo string) *PublishTab {
 		if number, err := strconv.Atoi(saved.Number); err == nil && number > 0 {
 			t.showBanner(bannerTitle(number, saved.State, saved.Title), "")
 			t.checks.SetPR(number, saved.Title, saved.URL, saved.State)
+			t.found = number
 		}
 	}
 	// The saved PR stays until discovery for this branch replaces it.
@@ -578,6 +580,7 @@ func (t *PublishTab) Refresh() {
 	t.lastBranch = strings.TrimSpace(t.branch.Text())
 	if branch != t.context {
 		t.context = branch
+		t.checks.Clear()
 		t.clearPR()
 		if !t.body.Buffer().Modified() {
 			t.setBody("", false)
@@ -970,7 +973,11 @@ func (t *PublishTab) discover(branch string) {
 					}
 				}
 				t.showBanner(bannerTitle(pr.Number, pr.State, pr.Title), "")
-				t.checks.SetPR(pr.Number, pr.Title, pr.URL, pr.State)
+				// A PR picked on the checks page stays shown.
+				if t.checks.Number == 0 || t.checks.Number == t.found {
+					t.checks.SetPR(pr.Number, pr.Title, pr.URL, pr.State)
+				}
+				t.found = pr.Number
 			}
 		})
 	}()
@@ -996,10 +1003,14 @@ func (t *PublishTab) showBanner(text, tooltip string) {
 	t.banner.SetVisible(true)
 }
 
-// clearPR forgets the branch's PR; a saved draft still names it.
+// clearPR forgets the branch's PR, and the checks forget it too unless another PR was picked; a
+// saved draft still names it.
 func (t *PublishTab) clearPR() {
 	t.banner.SetVisible(false)
-	t.checks.Clear()
+	if t.checks.Number == t.found {
+		t.checks.Clear()
+	}
+	t.found = 0
 	t.setPRLabel(t.draftTitle)
 }
 

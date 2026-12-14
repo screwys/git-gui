@@ -58,6 +58,9 @@ while testing against real repositories.
   label. Publish's branches (open, queued, parked) are the Branches page beside PR Checks, and
   the header's Run split button runs the shared checkout in one click; its menu lists every
   checkout the app can run from.
+- PR Checks' title is a picker of the shown PR and the daemon's other open PRs of the repository,
+  so Admin Merge reaches any of them. Branch discovery replaces only the PR it found itself, so a
+  picked PR stays until the branch changes.
 - Every view that reads `daemon.json` registers with `onDaemonState`; the daemon replaces the file
   on every pass. Separate GIO monitors per view stopped delivering events, so keep one.
 - Each daemon pass reloads the visible tab's working tree (`tab.local`) while the window is on
