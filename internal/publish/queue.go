@@ -40,12 +40,19 @@ func branchOf(root, name, trunk string) Branch {
 // whose own commits it holds, as it does once such a branch moved on past the commit it was built on,
 // such as a merge of the base GitHub added that the working copy is not on.
 // What name pushed is its own, though a branch built on it holds that too once name moved on.
+// What another open branch pushed is its own too: two branches built on a third hold its commits,
+// not each other's.
 func below(root, name, trunk string) []string {
 	out, _ := ancestors(root, name, trunk)
 	others, _ := names(root, fmt.Sprintf("(bookmarks() ~ ::%s) ~ ::%s ~ %s::", trunk, bookmark(name), bookmark(name)))
 	for _, other := range others {
 		theirs, _ := ancestors(root, other, trunk)
 		pushed := fmt.Sprintf("::%s ~ ::%s", remote(name, "origin"), remote(other, "origin"))
+		for _, b := range others {
+			if b != other {
+				pushed += " | ::" + remote(b, "origin")
+			}
+		}
 		if exists(root, fmt.Sprintf("roots((%s) ~ (%s)) & ::%s", own(other, theirs, trunk), pushed, bookmark(name))) {
 			out = append(out, other)
 		}
