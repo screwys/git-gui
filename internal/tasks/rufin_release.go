@@ -23,7 +23,8 @@ starts release.yml, which builds every package into a draft and publishes it. Af
 Homebrew cask is updated and the Flathub PR is opened and merged.
 
   --resume    Continue a release: finished steps are skipped
-  --replace   Move an unpublished release's tag to the newest main and start its workflow over
+  --replace   Move an unpublished release's tag to the newest main and start its workflow over;
+              the tag and draft keep the notes the draft has on GitHub, or SUMMARY in their place
   --dry-run   Print the release notes and stop
 `
 
@@ -62,7 +63,13 @@ func RufinRelease(args []string) int {
 	}
 	r, err := newRufinRelease(version, summary)
 	if err == nil {
-		if dryRun {
+		if dryRun && mode == "replace" {
+			var notes string
+			if notes, _, err = ReplaceNotes(r.root, r.slug, r.version); r.summary != "" {
+				notes = r.summary
+			}
+			fmt.Println(notes)
+		} else if dryRun {
 			err = r.notes("origin/" + r.base)
 		} else {
 			err = r.run(mode)
@@ -79,6 +86,8 @@ type rufinRelease struct {
 	root, slug, base string
 	version, plain   string
 	summary          string
+	// moveNotes is the message --replace gives the moved tag, as the draft shows it on GitHub.
+	moveNotes string
 }
 
 func newRufinRelease(version, summary string) (*rufinRelease, error) {
@@ -173,7 +182,9 @@ func (r *rufinRelease) mergedPrep(branch string) string {
 	return out
 }
 
-// replace makes way for a new tag at the newest main: an unpublished release's draft and runs go.
+// replace makes way for a new tag at the newest main: an unpublished release's runs stop and its
+// draft stays, since release.yml continues it. The notes are read from the draft on GitHub, or from
+// the old tag without a draft; a SUMMARY given replaces them.
 func (r *rufinRelease) replace() (string, error) {
 	target, err := r.out("git", "rev-parse", "origin/"+r.base)
 	if err != nil {
@@ -183,22 +194,50 @@ func (r *rufinRelease) replace() (string, error) {
 	if !strings.Contains(manifest, `version = "`+r.plain+`"`) {
 		return "", fmt.Errorf("%s on origin/%s is not version %s", target[:12], r.base, r.plain)
 	}
-	if r.summary == "" {
-		r.summary = tagSummary(r.root, r.version)
+	notes, draft, err := ReplaceNotes(r.root, r.slug, r.version)
+	if err != nil {
+		return "", err
 	}
-	if draft, err := r.gh("release", "view", r.version, "--repo", r.slug, "--json", "isDraft", "--jq", ".isDraft"); err == nil {
-		if draft != "true" {
-			return "", fmt.Errorf("%s is published; a published release cannot be replaced", r.version)
+	r.moveNotes = notes
+	if r.summary != "" && r.summary != notes {
+		r.moveNotes = r.summary
+		if draft {
+			fmt.Println("Setting the draft's notes of", r.version)
+			if _, err := r.gh("release", "edit", r.version, "--repo", r.slug, "--notes", r.summary); err != nil {
+				return "", err
+			}
 		}
-		r.cancelRuns()
-		fmt.Println("Deleting the draft of", r.version)
-		if _, err := r.gh("release", "delete", r.version, "--repo", r.slug, "--yes"); err != nil {
-			return "", err
-		}
-	} else {
-		r.cancelRuns()
 	}
+	if r.moveNotes == "" {
+		return "", errors.New("no notes for " + r.version + " on GitHub or in its tag; give a SUMMARY")
+	}
+	r.cancelRuns()
 	return target, nil
+}
+
+// ReplaceNotes returns the notes a replaced release keeps: its draft's on GitHub, or without a
+// draft its tag's message. draft reports a draft; a published release is an error.
+func ReplaceNotes(root, slug, version string) (notes string, draft bool, err error) {
+	cmd := exec.Command("gh", "release", "view", version, "--repo", slug, "--json", "isDraft,body")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if exit, ok := err.(*exec.ExitError); ok && strings.Contains(string(exit.Stderr), "release not found") {
+		return tagMessage(root, version), false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("gh release view %s: %w", version, err)
+	}
+	var release struct {
+		IsDraft bool   `json:"isDraft"`
+		Body    string `json:"body"`
+	}
+	if err := json.Unmarshal(out, &release); err != nil {
+		return "", false, err
+	}
+	if !release.IsDraft {
+		return "", false, fmt.Errorf("%s is published; a published release cannot be replaced", version)
+	}
+	return strings.TrimSpace(release.Body), true, nil
 }
 
 func (r *rufinRelease) cancelRuns() {
@@ -233,17 +272,20 @@ func (r *rufinRelease) tag(target string, replace bool) error {
 	if remote != "" && !replace {
 		return fmt.Errorf("%s is pushed at another commit; replace the release to move it", r.version)
 	}
-	if r.summary == "" {
-		r.summary = tagSummary(r.root, r.version)
-	}
-	if r.summary == "" {
-		return errors.New("a summary is needed for the tag of " + r.version)
-	}
-	cmd := exec.Command("cargo", "run", "--locked", "-q", "-p", "xtask", "--", "release", "notes", "--target", target, r.version, r.summary)
-	cmd.Dir, cmd.Stderr = r.root, os.Stderr
-	notes, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("release notes: %w", err)
+	notes := []byte(r.moveNotes + "\n")
+	if r.moveNotes == "" {
+		if r.summary == "" {
+			r.summary = tagSummary(r.root, r.version)
+		}
+		if r.summary == "" {
+			return errors.New("a summary is needed for the tag of " + r.version)
+		}
+		cmd := exec.Command("cargo", "run", "--locked", "-q", "-p", "xtask", "--", "release", "notes", "--target", target, r.version, r.summary)
+		cmd.Dir, cmd.Stderr = r.root, os.Stderr
+		var err error
+		if notes, err = cmd.Output(); err != nil {
+			return fmt.Errorf("release notes: %w", err)
+		}
 	}
 	fmt.Printf("Release notes\n\n%s\n", notes)
 	tag := exec.Command("git", "tag", "--force", "--sign", "--cleanup=verbatim", "--file", "-", r.version, target)
@@ -443,19 +485,19 @@ func (r *rufinRelease) notes(target string) error {
 // tagSummary is the summary in an annotated tag's message: what precedes its changelog and
 // signature.
 func tagSummary(root, tag string) string {
+	summary, _, _ := strings.Cut(tagMessage(root, tag), "## Changelog")
+	return strings.TrimSpace(summary)
+}
+
+// tagMessage is an annotated tag's message without its signature, as --notes-from-tag reads it.
+func tagMessage(root, tag string) string {
 	raw, err := exec.Command("git", "-C", root, "cat-file", "tag", "refs/tags/"+tag).Output()
 	if err != nil {
 		return ""
 	}
 	_, message, _ := strings.Cut(string(raw), "\n\n")
-	var kept []string
-	for _, line := range strings.Split(message, "\n") {
-		if strings.HasPrefix(line, "-----BEGIN PGP SIGNATURE-----") || strings.HasPrefix(line, "## Changelog") {
-			break
-		}
-		kept = append(kept, line)
-	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
+	message, _, _ = strings.Cut(message, "-----BEGIN PGP SIGNATURE-----")
+	return strings.TrimSpace(message)
 }
 
 func (r *rufinRelease) git(args ...string) error {

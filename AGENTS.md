@@ -168,6 +168,9 @@ while testing against real repositories.
   its merge commit with `xtask release notes`, follows Rufin's `release.yml`, then dispatches the
   Homebrew cask and lands the Flathub PR. Every step is skipped when already done, so Resume
   reruns the same command. The daemon shows `release.yml`'s jobs as the release rows.
+  Replace keeps the draft, which `release.yml` continues, and moves the tag with the notes read
+  from the draft on GitHub (`tasks.ReplaceNotes`; the old tag's without a draft), so notes
+  edited on GitHub survive; the window's Replace form loads the same notes.
 - The form state of a publish lives in `state.json` as `rufin_publish_pending`. It is cleared when
   the publish completes or when PR discovery finds the branch's PR merged or closed.
 - A fork's PR is the branch `pr/N` everywhere (publish, the queue, `daemon.json`, `wait-pr`). Its

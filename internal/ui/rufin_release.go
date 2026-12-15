@@ -14,6 +14,7 @@ import (
 	"github.com/screwys/git-gui/internal/client"
 	"github.com/screwys/git-gui/internal/daemon"
 	"github.com/screwys/git-gui/internal/git"
+	"github.com/screwys/git-gui/internal/tasks"
 )
 
 var (
@@ -26,7 +27,7 @@ var rufinModes = []struct{ name, label, hint, notes string }{
 	{"new", "New Release", "Publishes the release prep PR, tags its merge commit and follows the release workflow, then Homebrew and Flathub.",
 		"Write the release summary:"},
 	{"replace", "Replace", "Moves an unpublished release's tag to the newest main and starts its workflow over.",
-		"Release summary (editable; leave blank to reuse the tag's):"},
+		"Release notes (editable; leave blank to keep the draft's on GitHub):"},
 	{"resume", "Resume", "Continues a release where it stopped. Finished steps are skipped.",
 		"Release summary, needed only when the tag is not pushed yet:"},
 }
@@ -46,6 +47,7 @@ type RufinReleaseTab struct {
 	version     *gtk.Entry
 	latest      *gtk.Label
 	fetchNotes  *gtk.Button
+	notesLoad   loader
 	notesStatus *gtk.Label
 	notes       *gtk.TextView
 	dryRun      *gtk.CheckButton
@@ -96,9 +98,9 @@ func NewRufinReleaseTab(repo string) *RufinReleaseTab {
 	t.latest.SetXAlign(0)
 	t.latest.SetHExpand(true)
 	t.latest.AddCSSClass("dim")
-	t.fetchNotes = gtk.NewButtonWithLabel("Fetch Tag Notes")
+	t.fetchNotes = gtk.NewButtonWithLabel("Fetch Draft Notes")
 	t.fetchNotes.AddCSSClass("flat")
-	t.fetchNotes.ConnectClicked(t.loadTagNotes)
+	t.fetchNotes.ConnectClicked(t.loadDraftNotes)
 	tagRow := gtk.NewBox(gtk.OrientationHorizontal, 6)
 	tagRow.Append(t.latest)
 	tagRow.Append(t.fetchNotes)
@@ -150,7 +152,7 @@ func NewRufinReleaseTab(repo string) *RufinReleaseTab {
 	})
 	t.version.ConnectChanged(func() {
 		if t.mode == "replace" {
-			t.loadTagNotes()
+			t.loadDraftNotes()
 		}
 	})
 	t.picker.OnChanged = t.updateButton
@@ -217,40 +219,38 @@ func (t *RufinReleaseTab) setMode(mode string) {
 	}
 	t.fetchNotes.SetVisible(mode == "replace")
 	if mode == "replace" {
-		t.loadTagNotes()
+		t.loadDraftNotes()
 	}
 	t.updateButton()
 }
 
-// loadTagNotes fills the notes from the annotated tag of the version being replaced.
-func (t *RufinReleaseTab) loadTagNotes() {
-	version := strings.TrimSpace(t.version.Text())
-	if version == "" {
-		return
-	}
-	if notes := tagNotes(t.repo, version); notes != "" {
-		t.notes.Buffer().SetText(notes)
-		t.notesStatus.SetText("Loaded notes from tag " + version + " (editable):")
-	} else {
-		t.notesStatus.SetText("No existing tag notes found for " + version + ".")
-	}
-}
-
-// tagNotes is an annotated tag's message without its signature or generated changelog.
-func tagNotes(repo, tag string) string {
-	raw, err := git.Run(repo, "cat-file", "tag", "refs/tags/"+tag)
-	if err != nil {
-		return ""
-	}
-	_, message, _ := strings.Cut(raw, "\n\n")
-	var kept []string
-	for _, line := range strings.Split(message, "\n") {
-		if strings.HasPrefix(line, "-----BEGIN PGP SIGNATURE-----") || strings.HasPrefix(line, "## Changelog") {
-			break
+// loadDraftNotes fills the notes the release being replaced keeps, read from its draft on GitHub.
+func (t *RufinReleaseTab) loadDraftNotes() {
+	t.notesLoad.run(func() func() func() {
+		version := strings.TrimSpace(t.version.Text())
+		if version == "" {
+			return nil
 		}
-		kept = append(kept, line)
-	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
+		version = "v" + strings.TrimPrefix(version, "v")
+		return func() func() {
+			notes, draft, err := tasks.ReplaceNotes(t.repo, git.RemoteSlug(t.repo), version)
+			return func() {
+				switch {
+				case err != nil:
+					t.notesStatus.SetText(err.Error())
+				case notes == "":
+					t.notesStatus.SetText("No notes found for " + version + ".")
+				default:
+					t.notes.Buffer().SetText(notes)
+					source := "tag " + version
+					if draft {
+						source = "the GitHub draft of " + version
+					}
+					t.notesStatus.SetText("Loaded notes from " + source + " (editable):")
+				}
+			}
+		}
+	})
 }
 
 // resumeSelected resumes the release shown in Jobs and Progress, after its preparation PR merges.
