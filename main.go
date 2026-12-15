@@ -56,6 +56,8 @@ func main() {
 			os.Exit(tasks.Park(os.Args[2:]))
 		case "unpark":
 			os.Exit(tasks.Unpark(os.Args[2:]))
+		case "drop":
+			os.Exit(tasks.Drop(os.Args[2:]))
 		case "status":
 			os.Exit(tasks.Status(os.Args[2:]))
 		case "workspace":

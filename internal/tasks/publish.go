@@ -261,6 +261,33 @@ func Unpark(args []string) int {
 	return 0
 }
 
+// Drop is "git-gui drop": a prepared branch that is not pushed gives its edits back to the
+// checkout, uncommitted, to the sessions it took them from.
+func Drop(args []string) int {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		fmt.Println("Usage: git-gui drop BRANCH\n\nPuts the edits of BRANCH, prepared and not pushed, back into this checkout, uncommitted.")
+		return 2
+	}
+	base := git.DefaultBranch(".")
+	for _, b := range publish.Branches(".", base) {
+		if b.Name != args[0] {
+			continue
+		}
+		if b.Pushed {
+			fmt.Println(b.Name, "is pushed: close its pull request instead.")
+			return 1
+		}
+		if err := publish.Dequeue(".", base, b.Name); err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		fmt.Println("Dropped", b.Name+": its edits are back in this checkout, uncommitted.")
+		return 0
+	}
+	fmt.Println("No open branch", args[0], "in this checkout.")
+	return 1
+}
+
 // Record is "git-gui record", run by Claude Code's PreToolUse, PostToolUse, PostToolUseFailure and
 // PermissionDenied hooks of the tools that write: it notes in the workspace's ledger which session
 // wrote what. A call auto mode denies ends with PermissionDenied alone. A hook must not stop the

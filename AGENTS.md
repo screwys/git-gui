@@ -126,6 +126,8 @@ while testing against real repositories.
   below them; the daemon's schedule reruns `git-gui publish --branch <branch>` once each of those
   is pushed and GitHub lists none of their PRs open. Cancelling abandons the branch's own commits with `--restore-descendants`, so the edits
   stay here.
+- `git-gui drop BRANCH` runs the cancel of a queued publish (`Dequeue`) on any open branch that is
+  not pushed, such as one whose checks failed: its edits stay here, uncommitted.
 - `git-gui park NAME` (`park.go`) is a stash: it squashes the session's hunks of the paths (all of
   its hunks without paths), picked as publish picks them, from `@` into a change on `@`'s parents
   under the bookmark `park/NAME`, and names the session in the ledger's `parked`. `unpark` rebases
