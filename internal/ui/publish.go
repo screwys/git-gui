@@ -256,6 +256,9 @@ func NewPublishTab(repo string) *PublishTab {
 	}
 	t.files.OnChecked = t.updateButton
 	t.action.ConnectClicked(t.clicked)
+	// Enter in the title presses the action, whose confirmation a second Enter accepts; the
+	// button is insensitive while a publish runs, and so is this.
+	t.title.ConnectActivate(func() { t.action.Activate() })
 	t.diff.OnSaved = func(path string) { t.RefreshFiles(); t.showFiles([]string{path}) }
 	whenEdited(t.branch, &t.lastBranch, t.Refresh)
 	whenEdited(t.base, &t.lastBase, t.RefreshFiles)
