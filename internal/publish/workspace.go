@@ -77,9 +77,12 @@ func RemoveWorkspace(main, name string) error {
 	if err := jjRun(main, "workspace", "forget", name); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(WorkspacePath(main, name)); err != nil {
+	root := WorkspacePath(main, name)
+	if err := os.RemoveAll(root); err != nil {
 		return err
 	}
+	_ = os.Remove(ledgerPath(root))
+	_ = os.Remove(ledgerPath(root) + ".lock")
 	return gitRun(main, nil, "worktree", "prune")
 }
 

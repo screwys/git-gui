@@ -117,13 +117,16 @@ func (d *daemon) pass(ctx context.Context) error {
 			}
 		}()
 	}
-	// Once a day each command slot keeps its newest jobs, and jj's operation log loses the
-	// operations older than a week, once no publish or tool call runs.
+	// Once a day each command slot keeps its newest jobs, session workspaces and .local/tmp lose
+	// what went unused for three days, and jj's operation log loses the operations older than a
+	// week, once no publish or tool call runs.
 	if time.Since(d.pruned) > 24*time.Hour {
 		d.pruned = time.Now()
 		go func() {
 			pruneJobs()
 			for _, checkout := range checkouts {
+				publish.PruneWorkspaces(checkout)
+				publish.PruneTemporary(checkout)
 				for try := 0; try < 120 && !publish.PruneOperations(checkout); try++ {
 					time.Sleep(time.Minute)
 				}

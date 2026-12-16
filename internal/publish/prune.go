@@ -168,6 +168,82 @@ func sizeOf(dir string) int64 {
 	return size
 }
 
+// Session workspaces and what agents leave in .local/tmp expire once unused for expiry.
+const expiry = 3 * 24 * time.Hour
+
+// PruneWorkspaces removes the session workspaces of the shared checkout at main that no tool call
+// ran in for expiry, keeping their unpublished changes in the repository as RemoveWorkspace does.
+// A workspace no hook ran in yet counts from when it was made.
+func PruneWorkspaces(main string) {
+	cutoff := time.Now().Add(-expiry)
+	for _, name := range Workspaces(main) {
+		root := WorkspacePath(main, name)
+		l, release, err := lockLedger(root)
+		if err != nil {
+			continue
+		}
+		var last int64
+		if info, err := os.Stat(root); err == nil {
+			last = info.ModTime().Unix()
+		}
+		for _, s := range l.Sessions {
+			last = max(last, s.Last)
+		}
+		if len(l.Windows) == 0 && time.Unix(last, 0).Before(cutoff) {
+			if err := RemoveWorkspace(main, name); err != nil {
+				fmt.Println("workspace", name+":", err)
+			}
+		}
+		_ = release(false)
+	}
+}
+
+// PruneTemporary deletes what has not changed for expiry in .local/tmp of the shared checkout at
+// main and of its session workspaces: the entries there and in their folders, such as one run
+// folder of many, judged by their own modification time. Nothing below them is read.
+func PruneTemporary(main string) {
+	cutoff := time.Now().Add(-expiry)
+	roots := []string{main}
+	for _, name := range Workspaces(main) {
+		roots = append(roots, WorkspacePath(main, name))
+	}
+	for _, root := range roots {
+		tmp := filepath.Join(root, ".local", "tmp")
+		for _, top := range entries(tmp, cutoff) {
+			switch {
+			case top.old:
+				_ = os.RemoveAll(top.path)
+			case top.dir:
+				for _, inner := range entries(top.path, cutoff) {
+					if inner.old {
+						_ = os.RemoveAll(inner.path)
+					}
+				}
+			}
+		}
+	}
+}
+
+type entry struct {
+	path     string
+	dir, old bool
+}
+
+// entries lists dir's entries, marking those not modified since cutoff. A link is judged as
+// itself and never followed.
+func entries(dir string, cutoff time.Time) []entry {
+	items, _ := os.ReadDir(dir)
+	var out []entry
+	for _, item := range items {
+		info, err := item.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, entry{filepath.Join(dir, item.Name()), item.IsDir(), info.ModTime().Before(cutoff)})
+	}
+	return out
+}
+
 // jj keeps every operation, about 100 KB each, and the hooks add one per editing tool call.
 // PruneOperations abandons those older than opAge, so "jj op log" and --at-op still reach a week
 // back, and collects what only they held. Abandoning rewrites every later operation, so a
