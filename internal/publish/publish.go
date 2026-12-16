@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/screwys/git-gui/internal/git"
 )
@@ -36,6 +37,7 @@ type Options struct {
 	Full, Instant       bool
 	AutoMerge           bool
 	KeepCommits         bool // publish an own branch's commits as they are instead of folding them
+	Rebase              bool // rebase an own branch onto the base branch; named paths resolve conflicts
 }
 
 // Result is what a publish made. Queued names what a queued publish waits for.
@@ -189,6 +191,9 @@ func Publish(dir string, o Options) (Result, error) {
 	head := "" // the branch's last known head on GitHub
 	if o.PR == 0 {
 		o.PR = forkNumber(o.Branch)
+	}
+	if o.Rebase && o.PR != 0 {
+		return Result{}, errors.New("--rebase is for own branches, not --pr")
 	}
 	if o.PR != 0 {
 		if err := ghJSON(root, &pr, "pr", "view", strconv.Itoa(o.PR), "--repo", slug, "--json",
@@ -411,6 +416,17 @@ func Publish(dir string, o Options) (Result, error) {
 			return Result{}, err
 		}
 	}
+	if o.Rebase && !exists(root, trunk+" & ::"+change) {
+		if err := c.rebaseOnto(branch, change, o.Base, trunk, o.Paths); err != nil {
+			return Result{}, err
+		}
+		if inCheckout {
+			c.keepEdits(before)
+		}
+		if err := c.sync(o.Base); err != nil {
+			fmt.Println(err)
+		}
+	}
 	c.record(branch)
 	work, err := c.enterPublish(change)
 	if err != nil {
@@ -578,6 +594,72 @@ func fold(root, branch, trunk string) (string, error) {
 		}
 	}
 	return jjOut(root, "log", "--no-graph", "-r", bookmark(branch), "-T", "change_id")
+}
+
+// rebaseOnto moves an own branch onto trunk. Conflicts in paths named for this publish keep the
+// branch's resolved contents; any other conflict reverts the rebase.
+func (c Checkout) rebaseOnto(branch, change, base, trunk string, paths []string) error {
+	root := c.Root
+	if behind := below(root, branch, trunk); len(behind) > 0 {
+		return fmt.Errorf("cannot rebase %s onto origin/%s while it builds on %s", branch, base, strings.Join(behind, ", "))
+	}
+	preRebase, err := commitID(root, change)
+	if err != nil {
+		return err
+	}
+	commits := own(branch, nil, trunk)
+	roots, err := ids(root, "roots("+commits+")")
+	if err != nil {
+		return err
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		allowed[filepath.ToSlash(filepath.Clean(p))] = true
+	}
+	if _, err := jjOut(root, "util", "snapshot"); err != nil {
+		return err
+	}
+	start, err := jjOut(root, "op", "log", "--no-graph", "--limit", "1", "-T", "id")
+	if err != nil {
+		return err
+	}
+	tag := fmt.Sprintf("git-gui-rebase-%d-%d", os.Getpid(), time.Now().UnixNano())
+	args := []string{"rebase"}
+	for _, r := range roots {
+		args = append(args, "-s", r)
+	}
+	args = append(args, "-o", trunk)
+	err = c.mutate(tag, args...)
+	if err == nil && exists(root, change+" & conflicts()") {
+		var take, unresolved []string
+		for _, p := range conflictPaths(root, change) {
+			if allowed[p] {
+				take = append(take, p)
+			} else {
+				unresolved = append(unresolved, p)
+			}
+		}
+		if len(unresolved) > 0 {
+			err = fmt.Errorf("cannot rebase %s onto origin/%s; conflicts in %s (resolve them and publish those paths with --rebase)",
+				branch, base, strings.Join(unresolved, ", "))
+		} else if len(take) > 0 {
+			err = c.mutate(tag, append([]string{"restore", "--from", preRebase, "--into", change}, fileset(take)...)...)
+		}
+	}
+	if err == nil {
+		if conflicted, _ := ids(root, fmt.Sprintf("((%s) | (%s:: ~ @)) & conflicts()", commits, change)); len(conflicted) > 0 {
+			err = fmt.Errorf("cannot rebase %s onto origin/%s; conflicts in %s",
+				branch, base, strings.Join(conflictPaths(root, conflicted[len(conflicted)-1]), ", "))
+		}
+	}
+	if err != nil {
+		c.revert(start, tag)
+		return err
+	}
+	return nil
 }
 
 func queued(branch string, behind []string) Result {
