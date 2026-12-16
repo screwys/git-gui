@@ -54,8 +54,8 @@ type ReleaseRow struct {
 // RufinRows are the jobs of Rufin's release.yml and its publications, IglooRows the workflows of
 // Igloo's release, in table order.
 var (
-	RufinRows = []string{"Draft", "Android", "Flatpak", "macOS", "Windows", "RPM", "AUR", "Nix", "Publish",
-		"AUR publish", "Homebrew", "Flathub PR"}
+	RufinRows = []string{"Draft", "Android", "Flatpak", "macOS", "Windows", "RPM", "AUR", "Nix", "Image", "Publish",
+		"AUR publish", "Image publish", "Homebrew", "Flathub PR"}
 	IglooRows = []string{"Release Gate", "Container Release", "Android Release", "Windows Release"}
 )
 
