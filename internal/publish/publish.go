@@ -311,9 +311,10 @@ func Publish(dir string, o Options) (Result, error) {
 		case head != "":
 			parents = []string{head}
 		}
-		// Paths whose edits build on another of this checkout's open changes go on top of it.
+		// Paths whose edits build on another of this checkout's changes go on top of it: an open
+		// one, or a merged one an unsynced checkout still holds.
 		if o.PR == 0 && len(o.Paths) > 0 {
-			below, err := ids(root, fmt.Sprintf("heads(((%s..@) ~ @ ~ ::(%s)) & files(%s))", trunk,
+			below, err := ids(root, fmt.Sprintf("heads(((%s..@) ~ @ ~ ::(%s)) & files(%s))", base,
 				strings.Join(parents, " | "), strings.Join(fileset(o.Paths), " | ")))
 			if err != nil {
 				return Result{}, err
