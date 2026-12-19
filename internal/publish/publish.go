@@ -501,7 +501,8 @@ func Publish(dir string, o Options) (Result, error) {
 		err = jjRun(root, "git", "push", "--remote", "origin", "-b", "exact:"+branch)
 	} else {
 		// The fork is reached the way origin is, under its own owner and name.
-		if err = jjRun(root, "sign", "-r", fmt.Sprintf("::%s ~ ::%s", change, head)); err == nil {
+		// The branch's new commits are signed, not the base's that a merge with it brings in.
+		if err = jjRun(root, "sign", "-r", fmt.Sprintf("::%s ~ ::%s ~ ::%s", change, head, trunk)); err == nil {
 			var sha string
 			sha, err = commitID(root, change)
 			url, _ := gitOut(root, nil, "remote", "get-url", "--push", "origin")
