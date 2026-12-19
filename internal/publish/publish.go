@@ -303,7 +303,12 @@ func Publish(dir string, o Options) (Result, error) {
 		switch {
 		case o.PR != 0:
 			parents = []string{head}
-			if !exists(root, trunk+" & ::"+head) {
+			// A publish that stopped before its push goes on from the commit it left on the branch,
+			// which is already a parent of the working copy; a new one beside it would be another.
+			if local && exists(root, fmt.Sprintf("%s & %s::", bookmark(branch), head)) {
+				parents = []string{bookmark(branch)}
+			}
+			if !exists(root, trunk+" & ::"+parents[0]) {
 				parents = append(parents, trunk)
 			}
 		case local:
