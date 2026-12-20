@@ -26,14 +26,18 @@ func TestBranchFor(t *testing.T) {
 	}
 }
 
-func TestRebaseOnto(t *testing.T) {
+// rebaseRepo makes a colocated jj checkout of a repository holding base, whose origin/master has
+// since moved to upstream, and returns it with its base commit.
+func rebaseRepo(t *testing.T, base, upstream map[string]string) (c Checkout, m0 string, run func(where, name string, args ...string) string, write func(rel, content string)) {
+	t.Helper()
 	if _, err := exec.LookPath("jj"); err != nil {
 		t.Skip("jj not installed")
 	}
 	dir := t.TempDir()
 	remote := filepath.Join(dir, "remote.git")
 	repo := filepath.Join(dir, "repo")
-	run := func(where, name string, args ...string) string {
+	other := filepath.Join(dir, "other")
+	run = func(where, name string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(name, args...)
 		cmd.Dir = where
@@ -47,44 +51,47 @@ func TestRebaseOnto(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	write := func(rel, content string) {
+	writeIn := func(root string, files map[string]string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(repo, rel), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+		for rel, content := range files {
+			if err := os.WriteFile(filepath.Join(root, rel), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	write = func(rel, content string) { t.Helper(); writeIn(repo, map[string]string{rel: content}) }
 
 	run(dir, "git", "init", "--bare", "-b", "master", remote)
 	run(dir, "git", "clone", remote, repo)
-	write("lock.txt", "a = 1\nb = 1\n]\n")
-	write("other.txt", "base\n")
+	writeIn(repo, base)
 	run(repo, "git", "add", ".")
 	run(repo, "git", "commit", "-m", "base")
 	run(repo, "git", "push", "-u", "origin", "master")
 
-	// Advance origin/master with a commit that changes b = 1 -> b = 2.
-	other := filepath.Join(dir, "other")
 	run(dir, "git", "clone", remote, other)
-	if err := os.WriteFile(filepath.Join(other, "lock.txt"), []byte("a = 1\nb = 2\n]\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(other, "git", "commit", "-am", "upstream bump")
+	writeIn(other, upstream)
+	run(other, "git", "commit", "-am", "upstream")
 	run(other, "git", "push", "origin", "master")
 
-	// Initialize colocated jj repo at old master and create a conflicting open branch.
 	run(repo, "jj", "git", "init", "--colocate")
 	run(repo, "jj", "config", "set", "--repo", "user.name", "Test")
 	run(repo, "jj", "config", "set", "--repo", "user.email", "test@example.com")
 	run(repo, "jj", "bookmark", "track", "master", "--remote", "origin")
-
 	c, err := Open(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m0, err := c.base()
-	if err != nil {
+	if m0, err = c.base(); err != nil {
 		t.Fatal(err)
 	}
+	return c, m0, run, write
+}
+
+func TestRebaseOnto(t *testing.T) {
+	c, m0, run, write := rebaseRepo(t,
+		map[string]string{"lock.txt": "a = 1\nb = 1\n]\n", "other.txt": "base\n"},
+		map[string]string{"lock.txt": "a = 1\nb = 2\n]\n"})
+	repo := c.Root
 
 	// Open branch on M0: conflicts with upstream's b = 2, plus feature.txt.
 	change, err := newChange(repo, "topic: feature", m0)
@@ -147,5 +154,61 @@ func TestRebaseOnto(t *testing.T) {
 	}
 	if string(gotOther) != "uncommitted wip\n" {
 		t.Fatalf("unrelated uncommitted edit lost: %q", gotOther)
+	}
+}
+
+// A named path that conflicts gets only the branch's own hunks on the base's version: the base's
+// lines next to them stay, and a hunk whose lines the base changed too is refused by name.
+func TestRebasePlacesOwnHunks(t *testing.T) {
+	c, m0, run, write := rebaseRepo(t,
+		map[string]string{
+			"help.json": "{\n  \"a\": \"A\",\n  \"b\": \"B\",\n  \"c\": \"C\",\n  \"d\": \"D\"\n}\n",
+			"clash.txt": "one\ntwo\nthree\n",
+		},
+		map[string]string{
+			// Lines added and rewritten on both sides of "b", and one more at the end.
+			"help.json": "{\n  \"a\": \"A\",\n  \"a2\": \"A2\",\n  \"b\": \"B\",\n  \"c\": \"C, rewritten\",\n  \"d\": \"D\",\n  \"e\": \"E\"\n}\n",
+			"clash.txt": "one\ntwo, upstream\nthree\n",
+		})
+	repo := c.Root
+	change, err := newChange(repo, "topic: feature", m0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.addParent(change); err != nil {
+		t.Fatal(err)
+	}
+	write("help.json", "{\n  \"a\": \"A\",\n  \"b\": \"B, changed\",\n  \"c\": \"C\",\n  \"d\": \"D\"\n}\n")
+	write("clash.txt", "one\ntwo, mine\nthree\n")
+	run(repo, "jj", "squash", "--from", "@", "--into", change, "help.json", "clash.txt")
+	run(repo, "jj", "bookmark", "set", "topic", "-r", change)
+	c.record("topic")
+	if err := c.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	trunk := trunkOf("master")
+	paths := []string{"help.json", "clash.txt"}
+
+	err = c.rebaseOnto("topic", change, "master", trunk, paths)
+	if err == nil || !strings.Contains(err.Error(), "clash.txt:2") || strings.Contains(err.Error(), "help.json") {
+		t.Fatalf("want a refusal naming clash.txt:2 alone, got %v", err)
+	}
+	if exists(repo, trunk+" & ::"+change) || exists(repo, change+" & conflicts()") {
+		t.Fatal("refused rebase was not reverted")
+	}
+
+	// With clash.txt as the base has it, help.json's one change goes onto the base's version.
+	write("clash.txt", "one\ntwo, upstream\nthree\n")
+	run(repo, "jj", "squash", "--from", "@", "--into", change, "clash.txt")
+	if err := c.rebaseOnto("topic", change, "master", trunk, paths); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(repo, trunk+" & ::"+change) || exists(repo, change+" & conflicts()") {
+		t.Fatal("branch was not rebased cleanly")
+	}
+	got := run(repo, "jj", "file", "show", "-r", change, "help.json")
+	want := "{\n  \"a\": \"A\",\n  \"a2\": \"A2\",\n  \"b\": \"B, changed\",\n  \"c\": \"C, rewritten\",\n  \"d\": \"D\",\n  \"e\": \"E\"\n}"
+	if got != want {
+		t.Fatalf("help.json on the branch:\n%s\nwant:\n%s", got, want)
 	}
 }

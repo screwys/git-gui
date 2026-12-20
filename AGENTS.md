@@ -86,7 +86,10 @@ while testing against real repositories.
   stopped publish continues it. An own branch is then folded (`fold`): its own commits are squashed
   into their first, which keeps its description (title and trailers), since the merge queue lands a PR as a merge commit
   over its branch; generation's changes join that commit too, and the push moves the branch
-  sideways. `--keep-commits` and `--pr N` keep the commits as they are. Generate and check run in the `publish` workspace at
+  sideways. `--keep-commits` and `--pr N` keep the commits as they are. `--rebase` moves an own
+  branch onto the base; a named path that conflicts gets the branch's hunks since its fork point
+  put on the base's version of the file (`place`), and one whose lines the base changed too is
+  refused unless the branch's lines there hold the base's, as a resolution by hand does. Generate and check run in the `publish` workspace at
   `<git-common-dir>/git-gui/publish`, on an empty child of the commit; what generation changes is
   squashed in from the checkout (`publish@`), and `keepEdits` gives back the checkout's version
   of a file whose edit made there conflicts with it. `--run` without paths leaves the commit out

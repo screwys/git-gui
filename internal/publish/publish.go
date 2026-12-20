@@ -37,7 +37,7 @@ type Options struct {
 	Full, Instant       bool
 	AutoMerge           bool
 	KeepCommits         bool // publish an own branch's commits as they are instead of folding them
-	Rebase              bool // rebase an own branch onto the base branch; named paths resolve conflicts
+	Rebase              bool // rebase an own branch onto the base branch; named paths that conflict get its own lines placed
 }
 
 // Result is what a publish made. Queued names what a queued publish waits for.
@@ -603,14 +603,19 @@ func fold(root, branch, trunk string) (string, error) {
 	return jjOut(root, "log", "--no-graph", "-r", bookmark(branch), "-T", "change_id")
 }
 
-// rebaseOnto moves an own branch onto trunk. Conflicts in paths named for this publish keep the
-// branch's resolved contents; any other conflict reverts the rebase.
+// rebaseOnto moves an own branch onto trunk. A path named for this publish that conflicts gets the
+// branch's own hunks put on the base's version of it (place); a hunk that cannot be placed, or a
+// conflict in any other path, reverts the rebase.
 func (c Checkout) rebaseOnto(branch, change, base, trunk string, paths []string) error {
 	root := c.Root
 	if behind := below(root, branch, trunk); len(behind) > 0 {
 		return fmt.Errorf("cannot rebase %s onto origin/%s while it builds on %s", branch, base, strings.Join(behind, ", "))
 	}
 	preRebase, err := commitID(root, change)
+	if err != nil {
+		return err
+	}
+	forkPoint, err := commitID(root, fmt.Sprintf("fork_point(%s | %s)", preRebase, trunk))
 	if err != nil {
 		return err
 	}
@@ -641,19 +646,34 @@ func (c Checkout) rebaseOnto(branch, change, base, trunk string, paths []string)
 	args = append(args, "-o", trunk)
 	err = c.mutate(tag, args...)
 	if err == nil && exists(root, change+" & conflicts()") {
-		var take, unresolved []string
+		var placed []picked
+		var take, unresolved, unplaced []string
 		for _, p := range conflictPaths(root, change) {
-			if allowed[p] {
-				take = append(take, p)
-			} else {
+			if !allowed[p] {
 				unresolved = append(unresolved, p)
+				continue
 			}
+			got, refused, perr := place(root, forkPoint, preRebase, trunk, p)
+			if err = perr; err != nil {
+				break
+			}
+			placed, take, unplaced = append(placed, got), append(take, p), append(unplaced, refused...)
 		}
-		if len(unresolved) > 0 {
-			err = fmt.Errorf("cannot rebase %s onto origin/%s; conflicts in %s (resolve them and publish those paths with --rebase)",
+		switch {
+		case err != nil:
+		case len(unresolved) > 0:
+			err = fmt.Errorf("cannot rebase %s onto origin/%s; conflicts in %s (name them to put this branch's hunks on the base's version)",
 				branch, base, strings.Join(unresolved, ", "))
-		} else if len(take) > 0 {
-			err = c.mutate(tag, append([]string{"restore", "--from", preRebase, "--into", change}, fileset(take)...)...)
+		case len(unplaced) > 0:
+			err = fmt.Errorf("cannot rebase %s onto origin/%s; the base also changed the lines these hunks of the branch change:\n  %s\n"+
+				"Edit them here to keep origin/%s's version of those lines with yours, and publish them again with --rebase",
+				branch, base, strings.Join(unplaced, "\n  "), base)
+		case len(take) > 0:
+			tool, cleanup, serr := c.stage(placed)
+			if err = serr; err == nil {
+				err = c.mutate(tag, append(append([]string{"restore", "--from", preRebase, "--into", change}, tool...), fileset(take)...)...)
+				cleanup()
+			}
 		}
 	}
 	if err == nil {
@@ -667,6 +687,97 @@ func (c Checkout) rebaseOnto(branch, change, base, trunk string, paths []string)
 		return err
 	}
 	return nil
+}
+
+// place builds a path as the base has it at trunk with the branch's own hunks, from its fork
+// point to head, on top: each goes where the lines it replaces stand in the base's version, so the
+// base's changes next to it stay. Where the base changed lines a hunk changes, or added lines in
+// the same gap, the branch's version of those lines is taken only when it holds all of the base's
+// version, in order, and none of the lines the base took out, as a branch resolved by hand does;
+// otherwise the hunk is refused, named by its lines in head.
+func place(root, forkPoint, head, trunk, path string) (picked, []string, error) {
+	p := picked{path: path, exists: true}
+	own, err := diffOf(root, head, "--from", forkPoint, "--to", head, fileset([]string{path})[0])
+	if err != nil {
+		return p, nil, err
+	}
+	theirs, err := diffOf(root, trunk, "--from", forkPoint, "--to", trunk, fileset([]string{path})[0])
+	if err != nil {
+		return p, nil, err
+	}
+	whole := func(d []fileDiff) bool { return len(d) == 1 && (d[0].Binary || d[0].Added || d[0].Deleted) }
+	if len(own) != 1 || len(theirs) != 1 || whole(own) || whole(theirs) {
+		return p, []string{path + " (added, deleted or binary on one side)"}, nil
+	}
+	var lines [3][]string // the fork point's, the branch's and the base's
+	for i, commit := range []string{forkPoint, head, trunk} {
+		content, err := fileAt(root, commit, path)
+		if err != nil {
+			return p, nil, err
+		}
+		lines[i] = splitLines(content)
+	}
+	forkLines, headLines, baseLines := lines[0], lines[1], lines[2]
+	if exec, _ := jjOut(root, "--ignore-working-copy", "file", "list", "-r", head, "-T", "executable", fileset([]string{path})[0]); exec == "true" {
+		p.mode = 0o755
+	}
+	hunks := own[0].Hunks
+	var out, refused []string
+	at := 0 // the next line of the base's version to copy
+	for i, h := range hunks {
+		// The fork point's lines the hunk and the base's hunks it overlaps change.
+		region := hunk{OldStart: h.OldStart, OldLen: h.OldLen}
+		shift, grow, overlaps := 0, 0, false
+		for _, b := range theirs[0].Hunks {
+			switch {
+			case precedes(b, h):
+				shift += b.NewLen - b.OldLen
+			case precedes(h, b):
+			default:
+				end := max(region.OldStart+region.OldLen, b.OldStart+b.OldLen)
+				region.OldStart = min(region.OldStart, b.OldStart)
+				region.OldLen = end - region.OldStart
+				grow += b.NewLen - b.OldLen
+				overlaps = true
+			}
+		}
+		start, span := region.OldStart+shift, region.OldLen+grow // in the base's version
+		from := h.NewStart - (h.OldStart - region.OldStart)      // in the branch's
+		mine := headLines[from : from+region.OldLen+h.NewLen-h.OldLen]
+		if overlaps && (i > 0 && !precedes(hunks[i-1], region) || i+1 < len(hunks) && !precedes(region, hunks[i+1]) ||
+			!holds(mine, baseLines[start:start+span], forkLines[region.OldStart:region.OldStart+region.OldLen])) {
+			refused = append(refused, h.name(path))
+			continue
+		}
+		out = append(append(out, baseLines[at:start]...), mine...)
+		at = start + span
+	}
+	p.content = []byte(strings.Join(append(out, baseLines[at:]...), ""))
+	return p, refused, nil
+}
+
+// precedes reports whether a's lines of the fork point come before b's. Lines added in one gap are
+// in no order.
+func precedes(a, b hunk) bool {
+	return a.OldStart+a.OldLen <= b.OldStart && (a.OldLen > 0 || b.OldLen > 0 || a.OldStart < b.OldStart)
+}
+
+// holds reports whether the branch's lines keep the base's, in order, and none of the fork point's
+// lines the base took out.
+func holds(mine, theirs, fork []string) bool {
+	kept := map[string]bool{}
+	for _, line := range theirs {
+		kept[line] = true
+	}
+	matched := 0
+	for _, line := range mine {
+		if matched < len(theirs) && line == theirs[matched] {
+			matched++
+		} else if !kept[line] && slices.Contains(fork, line) {
+			return false
+		}
+	}
+	return matched == len(theirs)
 }
 
 func queued(branch string, behind []string) Result {

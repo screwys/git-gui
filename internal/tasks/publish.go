@@ -70,7 +70,9 @@ Options, anywhere on the line ("--" ends them):
   --instant         No local checks (formatting and generated files are still refreshed)
   --no-auto-merge   Leave auto-merge off
   --keep-commits    Publish the branch's commits as they are instead of folding them into one
-  --rebase          Rebase an own branch onto the base branch (named paths resolve conflicts)
+  --rebase          Rebase an own branch onto the base branch. A named path that conflicts
+                    gets the branch's own lines on the base's version; it is refused where the
+                    base changed the same lines
   --session ID      The Claude Code session publishing (default: $CLAUDE_CODE_SESSION_ID)
   --print-branch    Print the branch it would publish and stop
 `
