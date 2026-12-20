@@ -21,9 +21,10 @@ import (
 // hooks run "git-gui record" before and after every tool call that can write, and the ledger kept
 // for the workspace outside the repository says which session wrote each line of the working
 // copy's edits: what changed between two records changed while the tool calls open between them
-// ran. Edit, Write and NotebookEdit name their file; a Bash call may write any. A change made while
-// no call ran is unowned and one made while two sessions' calls ran is ambiguous; neither is
-// guessed. Publish takes the session's own hunks of each path and leaves the rest here.
+// ran. Edit, Write and NotebookEdit name their file; a Bash call may write any, and the one whose
+// command names the file wrote it when calls of several sessions were open. A change made while no
+// call ran is unowned and one made while two sessions' calls ran, none or several of them naming
+// it, is ambiguous; neither is guessed. Publish takes the session's own hunks of each path and leaves the rest here.
 
 const (
 	ambiguous = "*" // the owner of a change made while two sessions' tool calls ran
@@ -35,9 +36,10 @@ const (
 const SessionEnv = "CLAUDE_CODE_SESSION_ID"
 
 // Event is what a hook reports: a tool call of a session starting or ending. Path is the one file
-// an Edit or Write call writes, relative to the workspace root.
+// an Edit or Write call writes, relative to the workspace root; Command is a Bash call's command.
 type Event struct {
 	Session, Call, Path string
+	Command             string
 	Transcript          string // the session's transcript, which names the IDs it continues
 	Start, End          bool
 }
@@ -148,7 +150,12 @@ type window struct {
 	Session string `json:"session"`
 	Path    string `json:"path,omitempty"`
 	Opened  int64  `json:"opened"`
+	// A Bash call's command, as far as commandLimit: what files it names.
+	Command string `json:"command,omitempty"`
 }
+
+// commandLimit is how much of a command a window keeps.
+const commandLimit = 16 << 10
 
 // owners says who wrote a path's edits: Lines[i] wrote the working copy's line i, and Removed[i]
 // lists, in order, who took out which of the base's lines just before line i (at the line count,
@@ -376,7 +383,11 @@ func (l *ledger) record(root string, e Event) error {
 	}
 	switch {
 	case e.Start:
-		l.Windows = append(l.Windows, window{e.Call, e.Session, e.Path, now.Unix()})
+		command := e.Command
+		if len(command) > commandLimit {
+			command = command[:commandLimit]
+		}
+		l.Windows = append(l.Windows, window{e.Call, e.Session, e.Path, now.Unix(), command})
 	case e.End:
 		l.Windows = slices.DeleteFunc(l.Windows, func(w window) bool { return w.Call == e.Call })
 	}
@@ -404,22 +415,35 @@ func (l *ledger) update(root, commit string) error {
 }
 
 // owner is who made a change to path: the one session whose open call names the file, else the
-// one session with a call open that may write any.
+// one session with a call open that may write any. When several sessions have such calls open, the
+// one whose commands name the path wrote it, by the path or else by its file name.
 func (l *ledger) owner(path string) string {
 	if who, ok := l.as[path]; ok {
 		return who
 	}
-	exact, any := map[string]bool{}, map[string]bool{}
+	exact, any, named, called := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	file := filepath.Base(path)
 	for _, w := range l.Windows {
 		switch w.Path {
 		case path:
 			exact[w.Session] = true
 		case "":
 			any[w.Session] = true
+			if strings.Contains(w.Command, path) {
+				named[w.Session] = true
+			} else if strings.Contains(w.Command, file) {
+				called[w.Session] = true
+			}
 		}
 	}
 	pick := exact
-	if len(exact) == 0 {
+	switch {
+	case len(exact) > 0:
+	case len(any) > 1 && len(named) == 1:
+		pick = named
+	case len(any) > 1 && len(named) == 0 && len(called) == 1:
+		pick = called
+	default:
 		pick = any
 	}
 	switch len(pick) {

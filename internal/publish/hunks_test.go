@@ -396,3 +396,30 @@ func TestContinuedSessionKeepsItsHunks(t *testing.T) {
 		t.Fatalf("the fork took its parent's hunks: %v %v", picks, err)
 	}
 }
+
+func TestTheCommandThatNamesAFileWroteIt(t *testing.T) {
+	l := &ledger{Windows: []window{
+		{Call: "a", Session: "builder", Command: "cargo test -p rufin-core"},
+		{Call: "b", Session: "editor", Command: "python3 - <<'EOF'\np=pathlib.Path(\"crates/core/src/plugins/mod.rs\")\nEOF"},
+	}}
+	if got := l.owner("crates/core/src/plugins/mod.rs"); got != "editor" {
+		t.Fatalf("owner = %q, want editor", got)
+	}
+	// By its file name alone, when no command names the path.
+	if got := l.owner("crates/core/src/other/mod.rs"); got != "editor" {
+		t.Fatalf("owner by file name = %q, want editor", got)
+	}
+	// Two sessions naming it, or none, is still not guessed.
+	l.Windows = append(l.Windows, window{Call: "c", Session: "third", Command: "sed -i s/a/b/ crates/core/src/plugins/mod.rs"})
+	if got := l.owner("crates/core/src/plugins/mod.rs"); got != ambiguous {
+		t.Fatalf("owner with two naming it = %q, want ambiguous", got)
+	}
+	if got := l.owner("README.md"); got != ambiguous {
+		t.Fatalf("owner with none naming it = %q, want ambiguous", got)
+	}
+	// An Edit naming the file still comes first.
+	l.Windows = append(l.Windows, window{Call: "d", Session: "writer", Path: "README.md"})
+	if got := l.owner("README.md"); got != "writer" {
+		t.Fatalf("owner with an Edit = %q, want writer", got)
+	}
+}

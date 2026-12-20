@@ -307,6 +307,7 @@ func Record([]string) int {
 		ToolInput      struct {
 			FilePath     string `json:"file_path"`
 			NotebookPath string `json:"notebook_path"`
+			Command      string `json:"command"`
 		} `json:"tool_input"`
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&event); err != nil {
@@ -324,7 +325,8 @@ func Record([]string) int {
 		dir = filepath.Dir(file)
 	}
 	e := publish.Event{Session: event.SessionID, Call: event.ToolUseID, Transcript: event.TranscriptPath,
-		Start: event.HookEventName == "PreToolUse", End: strings.HasPrefix(event.HookEventName, "PostToolUse") || event.HookEventName == "PermissionDenied"}
+		Command: event.ToolInput.Command,
+		Start:   event.HookEventName == "PreToolUse", End: strings.HasPrefix(event.HookEventName, "PostToolUse") || event.HookEventName == "PermissionDenied"}
 	if root := publish.WorkspaceRoot(dir); file != "" && root != "" {
 		rel, _ := filepath.Rel(root, file)
 		e.Path = filepath.ToSlash(rel)
