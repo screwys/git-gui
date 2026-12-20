@@ -111,15 +111,33 @@ func Open(dir string) (Checkout, error) {
 // Lock holds the repository's publish lock until the returned function runs. Without wait it
 // reports false when another publish holds it.
 func (c Checkout) Lock(wait bool) (func(), bool) {
-	file, err := os.OpenFile(filepath.Join(c.Common, "git-gui-publish.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	return lockFile(filepath.Join(c.Common, "git-gui-publish.lock"), wait,
+		"Waiting for another git-gui command to finish changing this checkout...")
+}
+
+// workLock holds the publish workspace, one folder every publish builds and checks in, for as
+// long as a publish uses it. The checkout itself is free meanwhile: Lock guards that.
+func (c Checkout) workLock() func() {
+	unlock, _ := lockFile(filepath.Join(c.Common, "git-gui-publish-workspace.lock"), true,
+		"Waiting for another publish to finish its checks...")
+	return unlock
+}
+
+// lockFile takes the lock at path; with wait it waits, saying why when it has to.
+func lockFile(path string, wait bool, waiting string) (func(), bool) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return func() {}, false
 	}
-	how := syscall.LOCK_EX
-	if !wait {
-		how |= syscall.LOCK_NB
+	if syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		return func() { file.Close() }, true
 	}
-	if syscall.Flock(int(file.Fd()), how) != nil {
+	if !wait {
+		file.Close()
+		return func() {}, false
+	}
+	fmt.Println(waiting)
+	if syscall.Flock(int(file.Fd()), syscall.LOCK_EX) != nil {
 		file.Close()
 		return func() {}, false
 	}
@@ -171,8 +189,18 @@ func Publish(dir string, o Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// Publishes take turns in the publish workspace; the checkout is held only while this one
+	// changes it, so sync, park and other sessions' work wait seconds, not its checks.
+	defer c.workLock()()
 	unlock, _ := c.Lock(true)
-	defer unlock()
+	held := true
+	release := func() {
+		if held {
+			held = false
+			unlock()
+		}
+	}
+	defer release()
 	root := c.Root
 	if err := c.fetch(); err != nil {
 		return Result{}, err
@@ -480,6 +508,8 @@ func Publish(dir string, o Options) (Result, error) {
 	}
 	c.record(branch)
 	result := Result{Branch: branch, Worktree: work}
+	// From here on the publish builds, checks and pushes; it changes nothing of the checkout.
+	release()
 
 	// Work on top of other open branches waits for them to merge; the checks run now.
 	if behind := below(root, branch, trunk); len(behind) > 0 {
